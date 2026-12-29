@@ -9,6 +9,7 @@ const NAV = [
       { id: "trade", title: "交易行", ico: "M4 6h16M4 12h16M4 18h10" },
       { id: "ammo", title: "弹药行情", ico: "M7 4h10v4H7zM6 8h12l-2 12H8z" },
       { id: "preparedness", title: "战备值", ico: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" },
+      { id: "crafting", title: "特勤处制造", ico: "M14 3l7 7-4 4-7-7zM3 14l7 7M4 21l4-4M14 4l-3 3" },
       { id: "record", title: "战绩查询", ico: "M7 4h10v5a5 5 0 0 1-10 0zM12 14v4M9 20h6M17 6h2v2a3 3 0 0 1-3 3M7 6H5v2a3 3 0 0 0 3 3" },
     ],
   },
@@ -25,6 +26,7 @@ const TITLES = {
   trade: "交易行",
   ammo: "弹药行情",
   preparedness: "战备值",
+  crafting: "特勤处制造",
   record: "战绩查询",
   about: "接口与部署",
 };
@@ -50,6 +52,10 @@ const state = {
   pageOrder: "desc",
   ammoGrade: "",
   prepCategory: "",
+  craftPlace: "",
+  craftLevel: "",
+  craftSort: "estimated_profit",
+  craftOrder: "desc",
   cost: 0,
   balance: "",
   loading: false,
@@ -655,6 +661,193 @@ async function loadPreparedness(force = false) {
   }
 }
 
+/* ---------------- 视图：特勤处制造 ---------------- */
+const CRAFT_PLACES = [
+  { value: "", label: "全部制造台" },
+  { value: "workbench", label: "工作台" },
+  { value: "armory", label: "军械台" },
+  { value: "pharmacy", label: "制药台" },
+  { value: "tech", label: "电子台" },
+];
+
+const CRAFT_SORTS = [
+  { value: "estimated_profit:desc", label: "预估利润从高到低" },
+  { value: "profit_per_hour:desc", label: "时均利润从高到低" },
+  { value: "today_max_profit:desc", label: "今日最高利润" },
+  { value: "seven_day_max_profit:desc", label: "7 日最高利润" },
+  { value: "estimated_revenue:desc", label: "产出价值从高到低" },
+  { value: "period_hours:asc", label: "制造时长从短到长" },
+];
+
+let craftLevels = [];
+
+async function viewCrafting(root) {
+  setTitle(TITLES.crafting);
+  root.innerHTML = `
+    <div class="kpis" id="craft-kpis">
+      ${[1, 2, 3, 4].map(() => `<div class="card kpi"><div class="skeleton" style="width:52%"></div>
+        <div class="skeleton" style="width:72%;height:22px;margin-top:10px"></div></div>`).join("")}
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div class="toolbar">
+        <div class="chips" id="place-chips">${CRAFT_PLACES.map((c) => `
+          <button class="chip${c.value === state.craftPlace ? " active" : ""}" data-place="${c.value}">${esc(c.label)}</button>`).join("")}
+        </div>
+        <div style="flex:1"></div>
+        <select class="select" id="level-select">
+          ${[["", "全部等级"], ["1", "1 级台"], ["2", "2 级台"], ["3", "3 级台"]]
+            .map(([v, l]) => `<option value="${v}"${v === state.craftLevel ? " selected" : ""}>${l}</option>`).join("")}
+        </select>
+        <select class="select" id="craft-sort">
+          ${CRAFT_SORTS.map((s) => `<option value="${s.value}"${s.value === `${state.craftSort}:${state.craftOrder}` ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
+        </select>
+        <button class="btn" id="refresh-btn">刷新</button>
+      </div>
+      <div id="craft-body"><div class="empty">加载中…</div></div>
+    </div>`;
+
+  $$("#place-chips .chip", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.craftPlace = btn.dataset.place;
+      state.page = 1;
+      $$("#place-chips .chip", root).forEach((b) => b.classList.toggle("active", b === btn));
+      loadCrafting();
+    });
+  });
+  $("#level-select", root).addEventListener("change", (e) => {
+    state.craftLevel = e.target.value;
+    state.page = 1;
+    loadCrafting();
+  });
+  $("#craft-sort", root).addEventListener("change", (e) => {
+    const [sort, order] = e.target.value.split(":");
+    state.craftSort = sort;
+    state.craftOrder = order;
+    state.page = 1;
+    loadCrafting();
+  });
+  $("#refresh-btn", root).addEventListener("click", () => loadCrafting(true));
+
+  await loadCrafting();
+}
+
+async function loadCrafting(force = false) {
+  const body = $("#craft-body");
+  if (!body) return;
+  body.innerHTML = `<div class="empty">${force ? "正在同步…" : "加载中…"}</div>`;
+  try {
+    const params = { page: state.page, page_size: state.size,
+      sort: state.craftSort, order: state.craftOrder, has_missing_price: "false" };
+    if (state.keyword) params.keyword = state.keyword;
+    if (state.craftPlace) params.place = state.craftPlace;
+    if (state.craftLevel) params.required_level = state.craftLevel;
+    const res = await api("crafting", params);
+    const data = res.data || {};
+    craftLevels = data.place_levels || [];
+    const rows = data.recipes || [];
+
+    const stats = data.profit_stats || {};
+    const best = rows.reduce((acc, r) => (Number(r.estimated_profit) > Number(acc) ? r.estimated_profit : acc), 0);
+    $("#craft-kpis").innerHTML = `
+      <div class="card kpi">
+        <div class="label">配方数量</div>
+        <div class="value">${fmtInt(data.total)}<small>条</small></div>
+        <div class="foot">${data.recipes_with_missing_price ? `另有 ${fmtInt(data.recipes_with_missing_price)} 条缺价配方未列出` : "价格数据完整"}</div>
+      </div>
+      <div class="card kpi">
+        <div class="label">可盈利配方</div>
+        <div class="value">${fmtInt(stats.positive_count)}<small>条</small></div>
+        <div class="foot">共 ${fmtInt(stats.count)} 条有价格数据</div>
+      </div>
+      <div class="card kpi">
+        <div class="label">单次最高利润</div>
+        <div class="value">${fmtMoney(stats.max ?? best)}</div>
+        <div class="foot">按当前交易行价估算</div>
+      </div>
+      <div class="card kpi">
+        <div class="label">数据时间</div>
+        <div class="value" style="font-size:17px">${esc(data.generated_at || "—")}</div>
+        <div class="foot">${res.cached ? "命中本地缓存" : "刚刚同步"}</div>
+      </div>`;
+
+    if (!rows.length) {
+      body.innerHTML = `<div class="empty">没有匹配的配方</div>`;
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="table-wrap"><table class="table">
+        <thead><tr>
+          <th>产出物</th><th>制造台</th><th class="right">时长</th>
+          <th class="right">材料成本</th><th class="right hide-sm">产出价值</th>
+          <th class="right">预估利润</th><th class="right hide-sm">时均利润</th>
+        </tr></thead>
+        <tbody>${rows.map((r, i) => craftRow(r, i)).join("")}</tbody>
+      </table></div>
+      ${pagerHtml(data)}`;
+    bindPager(body, (page) => { state.page = page; loadCrafting(); });
+
+    $$("tr[data-idx]", body).forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const row = $(`tr[data-detail="${tr.dataset.idx}"]`, body);
+        if (!row) return;
+        row.hidden = !row.hidden;
+        tr.classList.toggle("open", !row.hidden);
+      });
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
+}
+
+function craftRow(r, i) {
+  const out = r.output || {};
+  const profit = r.estimated_profit;
+  const perHour = r.profit_per_hour;
+  const places = r.place_cn || r.place || "—";
+  return `<tr class="row-toggle" data-idx="${i}">
+    <td><div class="cell-item">${thumb(out.icon_url, out.name)}
+      <div style="min-width:0"><div class="name">${esc(out.name || "—")}
+        ${r.has_missing_price ? `<span class="tag warn">缺价</span>` : ""}</div>
+        <div class="meta">${esc(r.materials_count || 0)} 种材料${r.per_count > 1 ? ` · 单次 ${esc(r.per_count)} 个` : ""}</div>
+      </div></div></td>
+    <td class="muted nobreak">${esc(places)}<span class="muted"> · ${esc(r.required_level ?? "?")} 级</span></td>
+    <td class="right nobreak">${esc(r.duration_text || "—")}</td>
+    <td class="num">${fmtMoney(r.estimated_material_cost)}</td>
+    <td class="num hide-sm">${fmtMoney(r.estimated_revenue)}</td>
+    <td class="right"><span class="delta ${deltaClass(profit)}">${profit > 0 ? "+" : ""}${fmtMoney(profit)}</span></td>
+    <td class="num hide-sm">${perHour === null || perHour === undefined ? "—" : fmtMoney(perHour)}</td>
+  </tr>
+  <tr class="detail-row" data-detail="${i}" hidden><td colspan="7">${craftDetail(r)}</td></tr>`;
+}
+
+function craftDetail(r) {
+  const mats = (r.materials || []).map((m) => `
+    <span class="mat">
+      ${thumb(m.icon_url, m.name)}
+      <span class="mat-name">${esc(m.name)}</span>
+      <span class="mat-num">×${esc(m.required_count)}</span>
+      <span class="mat-price">${fmtMoney(m.unit_price)}</span>
+    </span>`).join("");
+  const durations = Object.entries(r.durations_by_level || {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([lv, info]) => `${lv} 级 ${esc(info.duration_text)}`).join(" · ");
+  const unlock = craftLevels.find((l) => l.place === r.place && Number(l.level) === Number(r.required_level));
+  const unlockMats = (unlock && unlock.requirements || []).map((m) => `
+    <span class="mat"><span class="mat-name">${esc(m.name)}</span>
+      <span class="mat-num">×${esc(m.required_count)}</span></span>`).join("");
+
+  return `<div class="craft-detail">
+    <div class="craft-line"><span class="craft-label">材料</span><span class="mats">${mats || `<span class="muted">该配方未收录材料明细</span>`}</span></div>
+    <div class="craft-line"><span class="craft-label">时长</span>
+      <span class="muted">${durations || esc(r.period || r.duration_text || "—")}</span></div>
+    ${unlock ? `<div class="craft-line"><span class="craft-label">解锁</span>
+      <span class="muted">${esc(unlock.condition || "")}${unlockMats ? `　需要 ${unlockMats}` : ""}</span></div>` : ""}
+    <div class="craft-line"><span class="craft-label">其他</span>
+      <span class="muted">手续费 ${Math.round(Number(r.fee_rate || 0) * 100)}% · 今日最高 ${fmtMoney(r.today_max_profit)} · 7 日最高 ${fmtMoney(r.seven_day_max_profit)}</span></div>
+  </div>`;
+}
+
 /* ---------------- 视图：战绩查询 ---------------- */
 const RC_KEY = "tdp-record-auth";
 /* 上游只给了这两个地图编号的固定映射，其余按编号直显，不做猜测 */
@@ -1067,7 +1260,7 @@ function viewAbout(root) {
   root.innerHTML = `
     <div class="card prose">
       <h2>这是什么</h2>
-      <p>一个可以直接跑起来的三角洲行动数据展示平台示例：交易行实时价格、弹药行情指数、物品战备值差额，
+      <p>一个可以直接跑起来的三角洲行动数据展示平台示例：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益，
         数据来自 <a href="https://api.yunmaku.com" target="_blank" rel="noopener" style="color:var(--primary)">云码库 API</a>。
         本项目以 MIT 协议开源，可自由改造为自己的数据站。</p>
 
@@ -1079,6 +1272,7 @@ function viewAbout(root) {
             <tr><td class="mono">/v1/trade</td><td class="muted">交易行全部在售物品的实时价格（分页、关键词、分类、排序）</td><td class="num">1</td></tr>
             <tr><td class="mono">/v1/ammo</td><td class="muted">各类弹药实时价格与四档弹药指数走势</td><td class="num">1</td></tr>
             <tr><td class="mono">/v1/trade/preparedness</td><td class="muted">物品战备值差额（市场价 / 系统价 / 差额）</td><td class="num">2</td></tr>
+            <tr><td class="mono">/v1/crafting</td><td class="muted">特勤处制造配方、材料清单与预估利润（制造台、等级、关键词、利润区间、排序）</td><td class="num">1</td></tr>
           </tbody>
         </table>
       </div>
@@ -1124,6 +1318,7 @@ const VIEWS = {
   trade: viewTrade,
   ammo: viewAmmo,
   preparedness: viewPreparedness,
+  crafting: viewCrafting,
   record: viewRecord,
   about: viewAbout,
 };
@@ -1140,7 +1335,9 @@ async function route() {
   const root = $("#view");
   root.innerHTML = `<div class="empty">加载中…</div>`;
   if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
-  $("#search-box").style.display = view === "trade" || view === "preparedness" ? "" : "none";
+  $("#search-box").style.display =
+    view === "trade" || view === "preparedness" || view === "crafting" ? "" : "none";
+  $("#search-input").placeholder = view === "crafting" ? "搜索产出物，回车确认" : "搜索物品或弹药，回车确认";
   try {
     await VIEWS[view](root);
     paintCost();
@@ -1165,11 +1362,15 @@ function bindShell() {
     const value = e.target.value.trim();
     state.keyword = value;
     state.page = 1;
-    if (state.view !== "trade" && state.view !== "preparedness") {
+    if (state.view === "preparedness") {
+      loadPreparedness();
+    } else if (state.view === "crafting") {
+      loadCrafting();
+    } else if (state.view === "trade") {
+      loadTrade();
+    } else {
       location.hash = "#/trade";
-      return;
     }
-    state.view === "trade" ? loadTrade() : loadPreparedness();
   });
 
   window.addEventListener("hashchange", route);

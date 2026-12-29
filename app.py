@@ -36,16 +36,18 @@ DEFAULT_BASE_URL = "https://api.yunmaku.com"
 DEFAULT_CACHE_TTL = 60
 DEFAULT_PORT = 8000
 
-# 只开放这三个接口，路径写死，杜绝代理被当成任意请求转发器
+# 只开放这几个接口，路径写死，杜绝代理被当成任意请求转发器
 ROUTES = {
     "/api/trade": "/v1/trade",
     "/api/ammo": "/v1/ammo",
     "/api/preparedness": "/v1/trade/preparedness",
+    "/api/crafting": "/v1/crafting",
 }
 MOCK_FILES = {
     "/api/trade": "trade.json",
     "/api/ammo": "ammo.json",
     "/api/preparedness": "preparedness.json",
+    "/api/crafting": "crafting.json",
 }
 
 # ---------------------------------------------------------------- 战绩查询
@@ -215,6 +217,9 @@ def mock_response(route: str, query: dict) -> bytes:
                           ensure_ascii=False).encode("utf-8")
     payload = json.loads(path.read_text(encoding="utf-8-sig"))
     data = payload.get("data") or {}
+    if "recipes" in data:
+        return mock_crafting(payload, data, query)
+
     items = data.get("items") or []
 
     keyword = (query.get("keyword") or [""])[0].strip()
@@ -227,6 +232,57 @@ def mock_response(route: str, query: dict) -> bytes:
         size, page = 50, 1
     total = len(items)
     data["items"] = items[(page - 1) * size: page * size]
+    data["page"] = page
+    data["page_size"] = size
+    data["total"] = total
+    payload["data"] = data
+    payload["total"] = total
+    payload["from_cache"] = True
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _one(query: dict, name: str) -> str:
+    return str((query.get(name) or [""])[0]).strip()
+
+
+def mock_crafting(payload: dict, data: dict, query: dict) -> bytes:
+    """演示模式下的制造配方：按制造台、等级、关键词、排序与分页过滤，逻辑与网关一致。"""
+    rows = data.get("recipes") or []
+
+    place = _one(query, "place")
+    if place:
+        rows = [r for r in rows if r.get("place") == place]
+    level = _one(query, "required_level")
+    if level:
+        rows = [r for r in rows if str(r.get("required_level") or "") == level]
+    keyword = _one(query, "keyword")
+    if keyword:
+        rows = [r for r in rows if keyword.lower() in str((r.get("output") or {}).get("name") or "").lower()]
+    category = _one(query, "category")
+    if category:
+        rows = [r for r in rows if (r.get("output") or {}).get("category") == category]
+    missing = _one(query, "has_missing_price")
+    if missing:
+        want = missing.lower() == "true"
+        rows = [r for r in rows if bool(r.get("has_missing_price")) == want]
+
+    sort = _one(query, "sort")
+    if sort in ("estimated_profit", "profit_per_hour", "period_hours",
+                "today_max_profit", "seven_day_max_profit", "estimated_revenue"):
+        reverse = _one(query, "order") != "asc"
+        # 缺价格的配方永远排在最后，避免首屏全是没有利润的行
+        rows = sorted(rows, key=lambda r: (
+            r.get(sort) is None,
+            -(r.get(sort) or 0) if reverse else (r.get(sort) or 0),
+        ))
+
+    try:
+        size = max(1, min(int((query.get("page_size") or ["50"])[0]), 200))
+        page = max(1, int((query.get("page") or ["1"])[0]))
+    except ValueError:
+        size, page = 50, 1
+    total = len(rows)
+    data["recipes"] = rows[(page - 1) * size: page * size]
     data["page"] = page
     data["page_size"] = size
     data["total"] = total

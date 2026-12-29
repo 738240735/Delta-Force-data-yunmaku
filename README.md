@@ -13,6 +13,7 @@
 - **离线演示**：没有密钥时自动进入演示模式，用仓库内置样例数据渲染完整界面
 - **代理白名单**：只放行固定的接口路径，不会被当成任意请求转发器
 - **战绩查询（内置）**：手机 QQ 或微信扫码授权后读取自己的段位、资产、干员与最近对局；QQ 区与微信区各扫各码，授权链路自带，零密钥、不接第三方服务，凭证只在服务端内存
+- **特勤处制造**：四个制造台 × 三档台子等级的成品配方，展开行看材料清单、各等级时长与解锁条件，按预估利润 / 时均利润排序找收益最高的产物
 - **浅色 / 深色主题**、移动端侧栏抽屉、表格自适应，涨跌红绿配色与游戏内一致
 
 ## 快速开始
@@ -69,6 +70,7 @@ python app.py --mock
 | `/api/trade` | `/v1/trade` | 交易行在售物品实时价格 | 1 |
 | `/api/ammo` | `/v1/ammo` | 弹药价格与弹药指数走势 | 1 |
 | `/api/preparedness` | `/v1/trade/preparedness` | 物品战备值差额 | 2 |
+| `/api/crafting` | `/v1/crafting` | 特勤处制造配方与预估利润 | 1 |
 
 支持的查询参数（由前端透传）：
 
@@ -76,6 +78,14 @@ python app.py --mock
 - `keyword`：按名称搜索（注意是 `keyword`，不是 `q`）
 - `category`：交易行分类，如 `collection`、`protect`、`helmet`、`backpack`
 - `sort` + `order`：如 `sort=current_price&order=desc`；弹药可用 `grade=5` 按等级筛选
+
+制造接口额外支持：
+
+- `place`：制造台，`workbench` 工作台 / `armory` 军械台 / `pharmacy` 制药台 / `tech` 电子台
+- `required_level`：台子等级 `1`–`3`
+- `has_missing_price`：是否包含材料缺价的配方，默认 `false`（缺价配方算出的利润不可靠，前端默认不列出）
+- `sort`：`estimated_profit`、`profit_per_hour`、`period_hours`、`today_max_profit`、`seven_day_max_profit`、`estimated_revenue`
+- `min_profit`、`max_profit`：按预估利润区间筛选
 
 ### 接口不可用时的兜底
 
@@ -133,6 +143,7 @@ triangle-data-platform/
 │       ├── trade.json
 │       ├── ammo.json
 │       ├── preparedness.json
+│       ├── crafting.json
 │       ├── record-role.json
 │       ├── record-report.json
 │       ├── record-list.json
@@ -141,7 +152,7 @@ triangle-data-platform/
 ```
 
 页面视图与 hash 路由：`#/market` 交易大盘、`#/trade` 交易行、`#/ammo` 弹药行情、
-`#/preparedness` 战备值、`#/record` 战绩查询、`#/about` 接口与部署。
+`#/preparedness` 战备值、`#/crafting` 特勤处制造、`#/record` 战绩查询、`#/about` 接口与部署。
 
 ## 部署到服务器
 
@@ -169,7 +180,8 @@ server {
 - 数据仅供参考，交易决策请自行判断。
 - 战绩页读取的是**你自己授权账号**的数据，凭证保存在本机浏览器，不会上传到本项目的任何位置；
   站点部署者也只能看到转发请求本身，看不到凭证内容以外的账号隐私。
-- 若要把 `mock/` 里的样例数据换成自己的，保持与原响应结构一致即可，`app.py` 的演示分支只依赖 `data.items`（战绩样例为 `data.data.list`）。
+- 若要把 `mock/` 里的样例数据换成自己的，保持与原响应结构一致即可，`app.py` 的演示分支只依赖 `data.items`（制造样例为 `data.recipes`，战绩样例为 `data.data.list`）。
+- `mock/crafting.json` 是按制造台 × 等级分层抽取的样例（覆盖四台三级的收益高低区间），不是全量配方；真实通道下会返回上游全部配方。
 
 ## License
 

@@ -757,3 +757,28 @@ table.table {
   .rc-auth { grid-template-columns: minmax(0, 1fr); }
   .rc-qr { width: 180px; height: 180px; justify-self: start; }
 }
+
+/* ---- 特勤处制造：可展开的配方行 ---- */
+.row-toggle { cursor: pointer; }
+.row-toggle.open td { background: var(--hover); }
+.row-toggle .tag.warn { margin-left: 6px; background: rgba(224, 160, 32, 0.16); color: #b57d13; }
+.detail-row > td { padding: 0; border-bottom: 1px solid var(--border); }
+.detail-row:hover > td { background: transparent; }
+.craft-detail {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px 14px;
+  background: var(--hover);
+  font-size: 12.5px;
+}
+.craft-line { display: flex; gap: 10px; align-items: flex-start; }
+.craft-label { flex: none; width: 34px; color: var(--muted); }
+.mats { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.mat { display: inline-flex; align-items: center; gap: 5px; }
+.craft-detail .thumb { width: 20px; height: 20px; border-radius: 5px; }
+.mat-name { color: var(--fg); }
+.mat-num, .mat-price { color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .craft-line { flex-direction: column; gap: 2px; }
+  .craft-label { width: auto; }
+}
