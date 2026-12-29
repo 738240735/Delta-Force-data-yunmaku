@@ -120,6 +120,8 @@ button {
   letter-spacing: -0.01em;
 }
 
+.brand b { display: block; font-weight: 600; }
+
 .brand .mark {
   width: 28px; height: 28px;
   display: grid; place-items: center;
@@ -335,6 +337,68 @@ button {
   border-color: rgba(230, 180, 80, 0.32);
   background: rgba(230, 180, 80, 0.12);
   color: #e0b565;
+}
+
+/* 后台发布的公告：叠在页面顶部，可单条关闭 */
+.ann-bar {
+  width: 100%;
+  max-width: 1280px;
+  padding: 14px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ann-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(36, 112, 196, 0.18);
+  background: rgba(36, 112, 196, 0.06);
+  color: var(--fg-soft);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.ann-item .ic { flex: none; margin-top: 1px; color: var(--primary); }
+.ann-item b { font-weight: 600; color: var(--fg); }
+.ann-item .txt { min-width: 0; }
+.ann-item p { margin: 2px 0 0; color: var(--muted); }
+.ann-item .x {
+  margin-left: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.ann-item .x:hover { background: var(--hover); color: var(--fg); }
+
+.ann-item[data-level="warn"] {
+  border-color: rgba(192, 122, 18, 0.3);
+  background: rgba(192, 122, 18, 0.09);
+}
+.ann-item[data-level="warn"] .ic { color: #b0761a; }
+
+.ann-item[data-level="success"] {
+  border-color: rgba(18, 145, 111, 0.28);
+  background: rgba(18, 145, 111, 0.08);
+}
+.ann-item[data-level="success"] .ic { color: var(--down); }
+
+[data-theme="dark"] .ann-item { border-color: rgba(90, 162, 239, 0.24); background: rgba(90, 162, 239, 0.1); }
+[data-theme="dark"] .ann-item[data-level="warn"] { border-color: rgba(224, 163, 63, 0.3); background: rgba(224, 163, 63, 0.12); }
+[data-theme="dark"] .ann-item[data-level="warn"] .ic { color: #e0a33f; }
+
+@media (max-width: 720px) {
+  .ann-bar { padding: 12px 14px 0; }
 }
 
 /* ---------------- 卡片 ---------------- */

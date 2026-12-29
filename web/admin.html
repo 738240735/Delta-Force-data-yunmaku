@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>后台管理 · 三角洲数据</title>
+<meta name="description" content="站点内容与接口配置管理">
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/admin.css?v=3">
+</head>
+<body>
+
+<div class="login-wrap" id="login-view" hidden>
+  <form class="login-card" id="login-form">
+    <div class="login-brand"><span class="mark">三</span><span id="login-title">三角洲数据</span></div>
+    <label class="field">
+      <span>账号</span>
+      <input id="login-user" value="admin" autocomplete="username" autocapitalize="off" spellcheck="false">
+    </label>
+    <label class="field">
+      <span>密码</span>
+      <input id="login-pass" type="password" autocomplete="current-password">
+    </label>
+    <p class="msg" id="login-msg" hidden></p>
+    <button class="btn primary block" id="login-btn" type="submit">登录后台</button>
+  </form>
+</div>
+
+<div class="app" id="app-view" hidden>
+  <aside class="side" id="side">
+    <div class="side-brand">
+      <span class="mark">三</span>
+      <div><b id="side-name">三角洲数据</b><i>后台管理</i></div>
+    </div>
+    <nav class="side-nav" id="side-nav"></nav>
+    <div class="side-foot">
+      <a class="link" href="/" target="_blank" rel="noopener">查看站点</a>
+      <button class="link" id="logout-btn" type="button">退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="main-inner">
+      <header class="main-head">
+        <button class="menu-btn" id="menu-btn" type="button" aria-label="菜单">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <h1 id="panel-title">站点信息</h1>
+        <span class="save-state" id="save-state"></span>
+        <div class="spacer"></div>
+        <button class="btn sm" id="reload-btn" type="button">重新读取</button>
+      </header>
+      <section id="panels"></section>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/admin.js?v=4"></script>
+</body>
+</html>

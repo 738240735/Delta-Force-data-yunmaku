@@ -31,6 +31,17 @@ const TITLES = {
   about: "接口与部署",
 };
 
+/* 站点信息由后台填写，前台启动时从 /api/site 拉一份覆盖这里 */
+const SITE = {
+  name: "三角洲数据",
+  subtitle: "云码库 API 开放数据",
+  title: "三角洲数据展示平台",
+  description: "",
+  footer_text: "数据来自云码库 API",
+  footer_url: "https://api.yunmaku.com",
+  footer_url_text: "api.yunmaku.com",
+};
+
 const CATEGORIES = [
   { value: "", label: "全部" },
   { value: "collection", label: "收集品" },
@@ -244,7 +255,103 @@ function renderNav() {
 
 function setTitle(text) {
   $("#page-title").textContent = text;
-  document.title = `${text} · 三角洲数据展示平台`;
+  document.title = `${text} · ${SITE.title || SITE.name}`;
+}
+
+/* ---------------- 站点信息与公告 ---------------- */
+function applySite() {
+  const nameEl = $("#brand-name");
+  if (nameEl) nameEl.textContent = SITE.name || "三角洲数据";
+  const subEl = $("#brand-sub");
+  if (subEl) {
+    subEl.textContent = SITE.subtitle || "";
+    subEl.hidden = !SITE.subtitle;
+  }
+
+  const footText = $("#foot-text");
+  if (footText) footText.textContent = SITE.footer_text || "";
+
+  const footLink = $("#foot-link");
+  if (footLink) {
+    footLink.textContent = SITE.footer_url_text || SITE.footer_url || "";
+    footLink.href = SITE.footer_url || "#";
+    if (!SITE.footer_url) footLink.removeAttribute("href");
+  }
+
+  const desc = document.querySelector('meta[name="description"]');
+  if (desc && SITE.description) desc.setAttribute("content", SITE.description);
+
+  const page = $("#page-title");
+  const current = page ? page.textContent : "";
+  document.title = current ? `${current} · ${SITE.title || SITE.name}` : (SITE.title || SITE.name);
+}
+
+const ANN_CLOSED_KEY = "tdp-ann-closed";
+
+function closedAnns() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ANN_CLOSED_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+const ANN_ICONS = {
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h2v5h-2"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+  success: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+};
+
+function renderAnnouncements(list) {
+  const bar = $("#ann-bar");
+  if (!bar) return;
+  const closed = closedAnns();
+  const items = (list || []).filter((a) => a && !closed.includes(a.id) && (a.title || a.body));
+  if (!items.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.innerHTML = items.slice(0, 3).map((a) => {
+    const level = ANN_ICONS[a.level] ? a.level : "info";
+    return `<div class="ann-item" data-level="${level}" data-id="${esc(a.id)}">
+      <svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ANN_ICONS[level]}</svg>
+      <div class="txt">${a.title ? `<b>${esc(a.title)}</b>` : ""}${a.body ? `<p>${esc(a.body)}</p>` : ""}</div>
+      <button class="x" type="button" aria-label="关闭公告">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>`;
+  }).join("");
+  bar.hidden = false;
+
+  $$(".ann-item .x", bar).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = btn.closest(".ann-item");
+      if (item) {
+        const id = item.dataset.id;
+        const next = closedAnns();
+        if (id && !next.includes(id)) next.push(id);
+        localStorage.setItem(ANN_CLOSED_KEY, JSON.stringify(next.slice(-30)));
+        item.remove();
+      }
+      if (!bar.querySelector(".ann-item")) bar.hidden = true;
+    });
+  });
+}
+
+async function loadSite() {
+  try {
+    const res = await fetch("/api/site", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const json = await res.json();
+    const data = (json && json.data) || {};
+    Object.assign(SITE, data.site || {});
+    applySite();
+    renderAnnouncements(data.announcements || []);
+  } catch {
+    /* 站点信息拿不到就继续用默认文案，不影响行情展示 */
+  }
 }
 
 function showError(root, message) {
@@ -1442,6 +1549,8 @@ function boot() {
   }
   renderNav();
   bindShell();
+  applySite();
+  loadSite();
   route();
 }
 

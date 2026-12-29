@@ -1,6 +1,9 @@
 # 本地配置与密钥
 config.json
 
+# 后台管理状态（站点信息、公告、管理员密码哈希、密钥回显）
+site.json
+
 # Python
 __pycache__/
 *.py[cod]

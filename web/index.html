@@ -6,19 +6,19 @@
 <title>三角洲数据展示平台</title>
 <meta name="description" content="基于云码库 API 的三角洲行动数据展示平台：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益。">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/assets/app.css?v=24">
+<link rel="stylesheet" href="/assets/app.css?v=26">
 </head>
 <body>
 <div class="shell">
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="#/market">
       <span class="mark">三</span>
-      <span>三角洲数据<small>云码库 API 开放数据</small></span>
+      <span><b id="brand-name">三角洲数据</b><small id="brand-sub">云码库 API 开放数据</small></span>
     </a>
     <nav class="nav" id="nav"></nav>
     <div class="side-foot">
-      <div>数据来自云码库 API</div>
-      <div><a href="https://api.yunmaku.com" target="_blank" rel="noopener">api.yunmaku.com</a></div>
+      <div id="foot-text">数据来自云码库 API</div>
+      <div><a id="foot-link" href="https://api.yunmaku.com" target="_blank" rel="noopener">api.yunmaku.com</a></div>
     </div>
   </aside>
 
@@ -42,12 +42,13 @@
     </header>
 
     <div class="stale-bar" id="stale-bar" hidden></div>
+    <div class="ann-bar" id="ann-bar" hidden></div>
 
     <main class="content" id="view"></main>
   </div>
 </div>
 
-<script src="/assets/app.js?v=24"></script>
+<script src="/assets/app.js?v=26"></script>
 </body>
 </html>
 

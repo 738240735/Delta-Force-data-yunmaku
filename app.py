@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import html
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+import admin
 import wegame
 
 ROOT = Path(__file__).resolve().parent
@@ -132,6 +134,16 @@ def save_snaps() -> None:
         tmp.replace(SNAP_PATH)
     except OSError as exc:
         print(f"[warn] 快照写盘失败：{exc}")
+
+
+def clear_caches() -> None:
+    """后台改了数据源/密钥后清空内存缓存与旧快照，避免展示上一个源的数据。"""
+    with _cache_lock:
+        _cache.clear()
+    with _snap_lock:
+        _snap.clear()
+        _snap_written.clear()
+        save_snaps()
 
 
 def snap_put(key: str, body: bytes) -> None:
@@ -576,6 +588,43 @@ def fetch_image(target: str) -> tuple[bytes, str] | tuple[None, None]:
     return body, ctype
 
 
+# ---------------------------------------------------------------- 站点信息
+_meta_cache = {"at": 0.0, "title": "", "desc": ""}
+
+
+def site_meta() -> tuple[str, str]:
+    """后台填的站点标题与描述，2 秒内复用，避免每次请求都读盘。"""
+    now = time.time()
+    if now - _meta_cache["at"] < 2:
+        return _meta_cache["title"], _meta_cache["desc"]
+    try:
+        site = admin.load().get("site") or {}
+    except Exception:  # 配置文件异常时退回默认文案，不影响页面
+        site = {}
+    title = str(site.get("title") or site.get("name") or "").strip()
+    desc = str(site.get("description") or "").strip()
+    _meta_cache.update({"at": now, "title": title, "desc": desc})
+    return title, desc
+
+
+def inject_site_meta(body: bytes) -> bytes:
+    """把首页的 title / meta description 换成后台配置，方便搜索引擎与分享卡片取到。"""
+    title, desc = site_meta()
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body
+    if title:
+        text = re.sub(r"<title>.*?</title>",
+                      lambda _m: f"<title>{html.escape(title)}</title>",
+                      text, count=1, flags=re.S)
+    if desc:
+        text = re.sub(r'(<meta name="description" content=")[^"]*(")',
+                      lambda m: m.group(1) + html.escape(desc, quote=True) + m.group(2),
+                      text, count=1)
+    return text.encode("utf-8")
+
+
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "TriangleData/1.0"
@@ -611,6 +660,17 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if self.config.pop("_clear_cache", False):
+            clear_caches()
+
+        if path in ("/admin", "/admin/"):
+            self._serve_static("/admin.html")
+            return
+
+        # /api/site（公开）与 /api/admin/*（后台）都交给 admin 模块
+        if admin.handle(self, "GET", path, self.config):
+            return
+
         if path in ROUTES:
             body, meta, cached = fetch(path, parsed.query, self.config)
             status = int(meta.get("status") or 200)
@@ -638,6 +698,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._serve_static(path)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if self.config.pop("_clear_cache", False):
+            clear_caches()
+        if admin.handle(self, "POST", parsed.path, self.config):
+            return
+        self._json_error(405, "方法不允许")
 
     def _serve_record(self, action: str, query: str) -> None:
         """战绩代理：只认白名单 action 与固定参数名，凭证改走请求头。"""
@@ -712,9 +780,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         ctype = MIME.get(target.suffix.lower(), "application/octet-stream")
         body = target.read_bytes()
+        if target.name == "index.html":
+            body = inject_site_meta(body)
         # 页面与代码每次都校验，保证改完代码刷新即生效；图片等静态资源可缓存
         fresh = target.suffix.lower() in (".html", ".json", ".css", ".js", ".svg")
         extra = {"Cache-Control": "no-cache" if fresh else "public, max-age=300"}
+        if target.name in ("index.html", "admin.html"):
+            extra["X-Frame-Options"] = "DENY"
         self._send(200, body, ctype, extra)
 
 
@@ -728,6 +800,7 @@ def main() -> None:
     cfg = load_config(args)
     Handler.config = cfg
     load_snaps()
+    admin.bootstrap()
     server = ThreadingHTTPServer((cfg["host"], cfg["port"]), Handler)
 
     mode = "演示数据（未配置密钥）" if cfg["mock"] else f"实时数据 {cfg['base_url']}"
