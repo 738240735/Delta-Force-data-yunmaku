@@ -9,6 +9,7 @@ const NAV = [
       { id: "trade", title: "交易行", ico: "M4 6h16M4 12h16M4 18h10" },
       { id: "ammo", title: "弹药行情", ico: "M7 4h10v4H7zM6 8h12l-2 12H8z" },
       { id: "preparedness", title: "战备值", ico: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" },
+      { id: "record", title: "战绩查询", ico: "M7 4h10v5a5 5 0 0 1-10 0zM12 14v4M9 20h6M17 6h2v2a3 3 0 0 1-3 3M7 6H5v2a3 3 0 0 0 3 3" },
     ],
   },
   {
@@ -24,6 +25,7 @@ const TITLES = {
   trade: "交易行",
   ammo: "弹药行情",
   preparedness: "战备值",
+  record: "战绩查询",
   about: "接口与部署",
 };
 
@@ -164,7 +166,8 @@ async function api(route, params = {}) {
     const status = payload && payload.code ? payload.code : resp.status;
     throw new Error(MESSAGES[status] || (payload && payload.message) || `请求失败（${status}）`);
   }
-  return { data: payload.data || {}, meta: payload, cached: resp.headers.get("X-Cache") === "hit" };
+  return { data: payload.data || {}, meta: payload, cached: resp.headers.get("X-Cache") === "hit",
+    mock: resp.headers.get("X-Mock") === "1" };
 }
 
 function paintCost() {
@@ -630,6 +633,373 @@ async function loadPreparedness(force = false) {
   }
 }
 
+/* ---------------- 视图：战绩查询 ---------------- */
+const RC_KEY = "tdp-record-auth";
+/* 上游只给了这两个地图编号的固定映射，其余按编号直显，不做猜测 */
+const RC_MAPS = { 2201: "零号大坝", 3901: "航天基地" };
+
+let rcToken = "";
+let rcExpire = 0;
+let rcMsg = "";
+let rcPoll = null;
+let rcTick = null;
+
+function rcAuth() {
+  try {
+    return JSON.parse(localStorage.getItem(RC_KEY) || "null");
+  } catch (e) {
+    return null;
+  }
+}
+
+function rcSaveAuth(value) {
+  try {
+    if (value) localStorage.setItem(RC_KEY, JSON.stringify(value));
+    else localStorage.removeItem(RC_KEY);
+  } catch (e) { /* 隐私模式下写不进去，只影响“记住登录” */ }
+}
+
+function rcStop() {
+  if (rcPoll) { clearInterval(rcPoll); rcPoll = null; }
+  if (rcTick) { clearInterval(rcTick); rcTick = null; }
+}
+
+function rcPaint() {
+  const el = $("#rc-status");
+  if (!el) return;
+  const left = rcExpire ? Math.max(0, Math.round((rcExpire - Date.now()) / 1000)) : 0;
+  el.textContent = rcMsg + (left > 0 ? `（${left} 秒后过期）` : "");
+}
+
+function rcRate(value) {
+  if (value == null || value === "") return "—";
+  if (typeof value === "string" && value.indexOf("%") >= 0) return value;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return (n <= 1 ? n * 100 : n).toFixed(0) + "%";
+}
+
+/* 资产量级都很大，统一收成「万 / 亿」，整数不带小数点 */
+function rcMoney(value) {
+  if (value == null || value === "") return "—";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  if (Math.abs(n) >= 1e8) return (n / 1e8).toFixed(2).replace(/\.?0+$/, "") + "亿";
+  if (Math.abs(n) >= 1e4) return (n / 1e4).toFixed(1).replace(/\.0$/, "") + "万";
+  return n.toLocaleString("zh-CN");
+}
+
+function rcTier(score) {
+  const n = Number(score) || 0;
+  if (n >= 5000) return "统帅";
+  if (n >= 4200) return "将军";
+  if (n >= 3400) return "上校";
+  if (n >= 2600) return "中校";
+  if (n >= 2000) return "少校";
+  if (n >= 1500) return "上尉";
+  if (n >= 1100) return "中尉";
+  if (n >= 700) return "少尉";
+  if (n >= 300) return "士官";
+  return "列兵";
+}
+
+/* 上游报错多是技术口径，转成用户能照做的说法 */
+function rcFriendly(message) {
+  const text = String(message || "");
+  if (/未配置|503/.test(text)) return "战绩服务未配置，请先在 config.json 填写 record_base 与 record_api_key";
+  if (/frameworkToken|凭证|扫码|登录|授权/i.test(text)) return "登录状态已失效，请重新授权";
+  if (/密钥|401|403/.test(text)) return "战绩通道密钥无效，请检查 config.json 里的 record_api_key";
+  return text || "该账号暂未返回数据";
+}
+
+function rcBattle(item, opMap) {
+  const raw = item.raw_record || item;
+  const mapId = item.map_id != null ? item.map_id : raw.mapId;
+  const time = String(raw.dtEventTime || item.event_time || "");
+  const opId = raw.armedForceId;
+  const gain = Number(raw.gainedPrice || 0);
+  return {
+    map: RC_MAPS[mapId] || (mapId != null ? `地图#${mapId}` : "—"),
+    date: time.slice(5, 16),
+    hero: (opId != null && opMap[opId]) || (opId ? `干员#${opId}` : "—"),
+    kills: Number(raw.killCnt || 0),
+    gain: gain,
+    profit: Number(raw.ProfitLoss || 0),
+    cols: Array.isArray(raw.collections) ? raw.collections.length : 0,
+    mins: raw.gameTime ? Math.round(Number(raw.gameTime) / 60) : 0,
+    out: gain > 0,
+  };
+}
+
+function rcRenderAuth(root) {
+  rcStop();
+  rcToken = "";
+  rcExpire = 0;
+  rcMsg = "";
+  root.innerHTML = `
+    <div class="card">
+      <div class="rc-auth">
+        <div class="rc-auth-side">
+          <div class="rc-auth-title">扫码绑定游戏账号</div>
+          <div class="rc-steps">
+            <div class="rc-step"><b>1</b><span>点击「获取二维码」</span></div>
+            <div class="rc-step"><b>2</b><span>用手机 QQ 扫码，并在手机上确认登录</span></div>
+            <div class="rc-step"><b>3</b><span>确认后本页自动读取段位、资产与最近对局</span></div>
+          </div>
+          <button class="btn btn-primary" id="rc-scan">获取二维码</button>
+          <div class="rc-status" id="rc-status"></div>
+          <div class="rc-note">登录凭证只保存在本机浏览器，随时可退出清除。</div>
+        </div>
+        <div class="rc-qr" id="rc-qr"><span class="rc-qr-ph">二维码显示在这里</span></div>
+      </div>
+    </div>`;
+  $("#rc-scan").addEventListener("click", rcStart);
+}
+
+function rcExpired(text) {
+  rcStop();
+  rcMsg = text || "二维码已过期";
+  rcPaint();
+  const box = $("#rc-qr");
+  if (box) box.innerHTML = `<span class="rc-qr-ph">二维码已失效，请重新获取</span>`;
+}
+
+async function rcStart() {
+  rcStop();
+  const btn = $("#rc-scan");
+  if (btn) btn.disabled = true;
+  rcExpire = 0;
+  rcMsg = "正在获取二维码…";
+  rcPaint();
+  try {
+    const res = await api("record/qr");
+    const data = res.data || {};
+    const image = String(data.qr_image || "");
+    const src = /^data:image\//i.test(image) ? image : safeUrl(image);
+    if (!src) throw new Error("二维码获取失败，请重试");
+    rcToken = String(data.frameworkToken || "");
+    rcExpire = Number(data.expire) || Date.now() + 120000;
+    const box = $("#rc-qr");
+    box.innerHTML = `<img src="${esc(src)}" alt="登录二维码">`;
+    rcMsg = "等待扫码";
+    rcPaint();
+    rcTick = setInterval(rcPaint, 1000);
+    rcPoll = setInterval(rcPollOnce, 2500);
+  } catch (err) {
+    rcMsg = err.message || "二维码获取失败";
+    rcPaint();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function rcPollOnce() {
+  if (!rcToken) return;
+  if (Date.now() >= rcExpire) {
+    rcExpired();
+    return;
+  }
+  try {
+    const res = await api("record/status", { token: rcToken });
+    const data = res.data || {};
+    const status = String(data.status || (Number(data.code) === 0 ? "done" : ""));
+    if (status === "done") {
+      rcStop();
+      rcSaveAuth({ token: rcToken, at: Date.now() });
+      const root = $("#view");
+      root.innerHTML = `<div id="rc-body"><div class="empty">授权成功，正在读取战绩…</div></div>`;
+      return rcLoad();
+    }
+    if (status === "scanned") {
+      rcMsg = "已扫码，请在手机上确认";
+      rcPaint();
+    } else if (status === "expired" || status === "expire" || status === "fail" || status === "failed" || status === "error") {
+      rcExpired("二维码已失效");
+    }
+  } catch (err) {
+    if (/凭证|失效|过期|不存在|重新扫码/.test(err.message || "")) rcExpired(err.message);
+  }
+}
+
+function viewRecord(root) {
+  setTitle(TITLES.record);
+  const auth = rcAuth();
+  if (!auth || !auth.token) {
+    rcRenderAuth(root);
+    return;
+  }
+  root.innerHTML = `<div id="rc-body"><div class="empty">正在读取战绩…</div></div>`;
+  return rcLoad();
+}
+
+async function rcLoad() {
+  const body = $("#rc-body");
+  if (!body) return;
+  const auth = rcAuth();
+  if (!auth || !auth.token) {
+    rcRenderAuth($("#view"));
+    return;
+  }
+  const token = auth.token;
+  body.innerHTML = `<div class="empty">正在读取战绩…</div>`;
+
+  let role = null;
+  let report = null;
+  let record = null;
+  let operators = null;
+  let failure = "";
+  const soft = (promise, label) => promise.catch((err) => {
+    if (!failure) failure = err.message || `${label}读取失败`;
+    return null;
+  });
+  [role, report, record, operators] = await Promise.all([
+    soft(api("record/role", { token }), "角色信息"),
+    soft(api("record/report", { token, queue: "sol" }), "战绩汇总"),
+    soft(api("record/record", { token, queue: "sol", size: 20 }), "对局列表"),
+    soft(api("record/operators"), "干员对照"),
+  ]);
+
+  if (!role && !report) {
+    body.innerHTML = `
+      <div class="card">
+        <div class="empty">没有读到战绩：${esc(rcFriendly(failure))}</div>
+        <div class="rc-foot"><button class="btn" id="rc-again">重新授权</button></div>
+      </div>`;
+    $("#rc-again").addEventListener("click", () => {
+      rcSaveAuth(null);
+      rcRenderAuth($("#view"));
+    });
+    return;
+  }
+
+  const rd = role ? (role.data.data || role.data) : {};
+  const rp = rd.payload || rd;
+  const rpd = report ? (report.data.data || report.data) : {};
+  const payload = rpd.payload || rpd;
+  const stats = payload.stats || rpd.stats || rpd || {};
+  const sol = payload.sol || rpd.sol || {};
+
+  const opMap = {};
+  const opList = operators
+    ? (Array.isArray(operators.data.list) ? operators.data.list
+      : (operators.data.data && operators.data.data.list) || [])
+    : [];
+  opList.forEach((op) => { if (op && op.id != null && op.name) opMap[op.id] = op.name; });
+
+  const name = rd.name || "未知玩家";
+  const gid = rd.game_open_id || rp.openid || "—";
+  const avatar = safeUrl(rd.icon || rp.icon || "");
+  const level = rd.level || "";
+  const score = Number(stats.rankpoint || 0);
+  const tier = rcTier(score);
+  const total = Number(stats.solTotalFight || stats.solTotal || 0);
+  const kills = Number(stats.solTotalKill || 0);
+  const escape = Number(stats.solTotalEscape || 0);
+  const kdRaw = stats.solKdratio;
+  const kd = kdRaw == null || kdRaw === "" ? "—" : (Number(kdRaw) ? Number(kdRaw).toFixed(2) : "0");
+  const hours = Number(stats.solDuration || 0) ? (Number(stats.solDuration) / 3600).toFixed(1) : "—";
+  const fixed = rp.noncurrentAsset != null ? rp.noncurrentAsset : rd.noncurrentAsset;
+  const liquid = rp.currentAsset != null ? rp.currentAsset : rd.currentAsset;
+  const totalAssets = (Number(fixed) || 0) + (Number(liquid) || 0);
+  const reward = rp.hafcoinnum != null ? rp.hafcoinnum : rd.hafcoinnum;
+  const plr = sol.profit_loss_ratio;
+  const brick = Number(sol.total_bring_mandelbrick || 0);
+
+  const rawList = record ? ((record.data.data && record.data.data.list) || record.data.list || []) : [];
+  const battles = (Array.isArray(rawList) ? rawList : []).map((x) => rcBattle(x, opMap));
+
+  const heroMap = {};
+  battles.forEach((b) => {
+    if (b.hero === "—") return;
+    if (!heroMap[b.hero]) heroMap[b.hero] = { name: b.hero, fights: 0, kills: 0, out: 0 };
+    heroMap[b.hero].fights += 1;
+    heroMap[b.hero].kills += b.kills;
+    if (b.out) heroMap[b.hero].out += 1;
+  });
+  const heroes = Object.values(heroMap).sort((a, b) => b.fights - a.fights || b.kills - a.kills);
+
+  const isMock = !!(role && role.mock) || !!(report && report.mock) || !!(record && record.mock);
+
+  body.innerHTML = `
+    <div class="card rc-player" style="margin-bottom:12px">
+      <div class="rc-id">
+        ${avatar
+          ? `<img class="rc-avatar" src="${esc(avatar)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="rc-avatar" style="display:none">${esc(name.slice(0, 1))}</span>`
+          : `<span class="rc-avatar">${esc(name.slice(0, 1))}</span>`}
+        <div style="min-width:0">
+          <div class="rc-name">${esc(name)}${level ? `<em>Lv.${esc(level)}</em>` : ""}${isMock ? `<span class="tag">演示数据</span>` : ""}</div>
+          <div class="rc-meta">ID ${esc(gid)}</div>
+        </div>
+      </div>
+      <div class="rc-assets">
+        <div class="rc-asset hl"><span>总资产</span><b>${esc(rcMoney(totalAssets))}</b></div>
+        <div class="rc-asset"><span>流动资产</span><b>${esc(rcMoney(liquid))}</b></div>
+        <div class="rc-asset"><span>固定资产</span><b>${esc(rcMoney(fixed))}</b></div>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="card kpi"><div class="label">段位</div><div class="value">${esc(tier)}</div><div class="foot">${fmtInt(score)} 分</div></div>
+      <div class="card kpi"><div class="label">总场次</div><div class="value">${fmtInt(total)}</div><div class="foot">时长 ${esc(hours)} 小时</div></div>
+      <div class="card kpi"><div class="label">撤离率</div><div class="value">${esc(rcRate(stats.solEscaperatio))}</div><div class="foot">撤离 ${fmtInt(escape)} 次</div></div>
+      <div class="card kpi"><div class="label">战损比</div><div class="value">${esc(kd)}</div><div class="foot">总击杀 ${fmtInt(kills)}</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h3>经济</h3></div>
+        <div class="rc-list">
+          <div class="rc-row"><span>赚损比</span><b class="${deltaClass(plr)}">${esc(plr != null && plr !== "" ? plr + "%" : "—")}</b></div>
+          <div class="rc-row"><span>带出队友资产</span><b>${esc(stats.solCarryTeamMateassets ? rcMoney(stats.solCarryTeamMateassets) : "—")}</b></div>
+          <div class="rc-row"><span>累计任务奖励</span><b>${esc(reward != null && reward !== "" ? rcMoney(reward) : "—")}</b></div>
+          <div class="rc-row"><span>携带曼德砖</span><b>${fmtInt(brick)}</b></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>干员战绩</h3><span class="muted">${heroes.length} 名</span></div>
+        <div class="rc-list" id="rc-heroes">${heroes.length ? heroes.map((h) => `
+          <div class="rc-row"><span>${esc(h.name)}</span>
+            <b>${h.fights} 场 · ${h.kills} 击杀 · ${h.fights ? Math.round((h.out / h.fights) * 100) : 0}% 撤离</b></div>`).join("")
+          : `<div class="empty">暂无干员数据</div>`}
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-head"><h3>最近对局</h3><span class="muted">${battles.length} 场</span></div>
+      ${battles.length ? `
+      <div class="table-wrap"><table class="table">
+        <thead><tr>
+          <th>地图</th><th>时间</th><th class="hide-sm">干员</th><th class="right">击杀</th>
+          <th class="right">带出价值</th><th class="right">盈亏</th>
+          <th class="hide-sm right">藏品</th><th class="hide-sm right">时长</th>
+        </tr></thead>
+        <tbody>${battles.map((b) => `
+          <tr>
+            <td><div class="name">${esc(b.map)}</div>${b.out ? `<div class="meta">撤离</div>` : `<div class="meta">未撤离</div>`}</td>
+            <td class="mono muted nobreak">${esc(b.date || "—")}</td>
+            <td class="hide-sm">${esc(b.hero)}</td>
+            <td class="right num">${fmtInt(b.kills)}</td>
+            <td class="right num">${b.gain ? esc(rcMoney(b.gain)) : "—"}</td>
+            <td class="right"><span class="delta ${deltaClass(b.profit)}">${b.profit ? esc((b.profit > 0 ? "+" : "") + rcMoney(b.profit)) : "—"}</span></td>
+            <td class="hide-sm right num">${b.cols}</td>
+            <td class="hide-sm right muted nobreak">${b.mins ? b.mins + " 分" : "—"}</td>
+          </tr>`).join("")}
+        </tbody></table></div>` : `<div class="empty">暂无对局记录</div>`}
+      <div class="rc-foot">
+        <button class="btn" id="rc-refresh">刷新</button>
+        <button class="btn" id="rc-exit">退出授权</button>
+      </div>
+    </div>`;
+
+  $("#rc-refresh").addEventListener("click", () => rcLoad());
+  $("#rc-exit").addEventListener("click", () => {
+    rcSaveAuth(null);
+    rcStop();
+    rcRenderAuth($("#view"));
+  });
+}
+
 /* ---------------- 视图：关于 ---------------- */
 function viewAbout(root) {
   setTitle(TITLES.about);
@@ -651,6 +1021,11 @@ function viewAbout(root) {
           </tbody>
         </table>
       </div>
+
+      <h3>战绩查询</h3>
+      <p>战绩属于账号隐私数据，必须由本人用手机扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 代理路由。
+        与行情模块相互独立：只有 <code>record_base</code> 与 <code>record_api_key</code> 都填好才会连上游，否则只展示演示数据。
+        登录凭证保存在本机浏览器的 <code>localStorage</code>，点「退出授权」即删除；服务端只做转发，不落盘。</p>
 
       <h3>本地运行</h3>
       <pre><code># 1. 放好密钥（二选一）
@@ -687,6 +1062,7 @@ const VIEWS = {
   trade: viewTrade,
   ammo: viewAmmo,
   preparedness: viewPreparedness,
+  record: viewRecord,
   about: viewAbout,
 };
 
@@ -698,6 +1074,7 @@ async function route() {
   $$("#nav .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   const root = $("#view");
   root.innerHTML = `<div class="empty">加载中…</div>`;
+  if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
   $("#search-box").style.display = view === "trade" || view === "preparedness" ? "" : "none";
   try {
     await VIEWS[view](root);
@@ -734,6 +1111,7 @@ function bindShell() {
 }
 
 function boot() {
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   const saved = localStorage.getItem("tdp-theme");
   if (saved) document.documentElement.dataset.theme = saved;
   else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {

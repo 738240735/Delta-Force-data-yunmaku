@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -43,6 +45,37 @@ MOCK_FILES = {
     "/api/ammo": "ammo.json",
     "/api/preparedness": "preparedness.json",
 }
+
+# ---------------------------------------------------------------- 战绩查询（可选模块）
+# 战绩数据来自一套需要扫码授权的个人数据接口：先用二维码换到一次性登录凭证
+# （frameworkToken），再凭证拉角色、汇总与对局列表。
+# 该服务的地址与密钥只从服务端配置读取，源码与页面里都不出现任何上游域名；
+# 没配置时该模块自动降级为演示数据，不影响行情页。
+RECORD_ACTIONS = {
+    "qr": "/api/v1/login/wegame/qr",
+    "status": "/api/v1/login/wegame/status",
+    "role": "/api/v1/df/wegame/role",
+    "report": "/api/v1/df/wegame/report",
+    "record": "/api/v1/df/wegame/record",
+    "operators": "/api/v1/df/object/operator2",
+}
+# 这几个 action 必须带登录凭证；凭证只走请求头，绝不拼进 URL（避免进日志/Referer）
+RECORD_TOKEN_ACTIONS = {"status", "role", "report", "record"}
+RECORD_QUEUES = {"sol"}
+RECORD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{8,160}$")
+RECORD_AFTER_RE = re.compile(r"^[0-9A-Za-z:.\-+ ]{4,40}$")
+RECORD_MOCK_FILES = {
+    "role": "record-role.json",
+    "report": "record-report.json",
+    "record": "record-list.json",
+    "operators": "record-operators.json",
+}
+RECORD_TIMEOUT = 30
+RECORD_OPERATORS_TTL = 3600
+
+_record_cache: dict[str, tuple[float, bytes]] = {}
+_record_lock = threading.Lock()
+_mock_polls: dict[str, int] = {}
 
 # 图片代理：只允许抓取这些域名的图（接口返回的 icon_url 就来自这里），
 # 走同源转发可以避开第三方图床的防盗链与直连不稳定。
@@ -75,6 +108,8 @@ def load_config(args: argparse.Namespace) -> dict:
     cfg = {
         "base_url": DEFAULT_BASE_URL,
         "api_key": "",
+        "record_base": "",
+        "record_api_key": "",
         "cache_ttl": DEFAULT_CACHE_TTL,
         "port": DEFAULT_PORT,
         "host": "127.0.0.1",
@@ -88,6 +123,8 @@ def load_config(args: argparse.Namespace) -> dict:
 
     cfg["base_url"] = os.environ.get("YUNMAKU_BASE_URL") or cfg["base_url"]
     cfg["api_key"] = os.environ.get("YUNMAKU_API_KEY") or cfg["api_key"]
+    cfg["record_base"] = os.environ.get("YUNMAKU_RECORD_BASE") or cfg["record_base"]
+    cfg["record_api_key"] = os.environ.get("YUNMAKU_RECORD_KEY") or cfg["record_api_key"]
     cfg["port"] = int(os.environ.get("PORT") or cfg["port"])
     cfg["host"] = os.environ.get("HOST") or cfg["host"]
     cfg["cache_ttl"] = int(os.environ.get("CACHE_TTL") or cfg["cache_ttl"])
@@ -96,10 +133,14 @@ def load_config(args: argparse.Namespace) -> dict:
         cfg["port"] = args.port
     if args.host:
         cfg["host"] = args.host
-    if args.mock:
+    force_mock = bool(cfg.get("mock")) or bool(args.mock)
+    if force_mock:
         cfg["api_key"] = ""
-        cfg["mock"] = True
-    cfg["mock"] = bool(cfg.get("mock")) or not cfg["api_key"]
+    cfg["mock"] = force_mock or not cfg["api_key"]
+    # 战绩走独立通道：行情有没有密钥都不影响它，只看自己那套配置
+    cfg["record_base"] = str(cfg.get("record_base") or "").strip().rstrip("/")
+    cfg["record_api_key"] = str(cfg.get("record_api_key") or "").strip()
+    cfg["record_mock"] = force_mock or not (cfg["record_base"] and cfg["record_api_key"])
     return cfg
 
 
@@ -193,6 +234,143 @@ def fetch(route: str, query: str, cfg: dict) -> tuple[bytes, dict, bool]:
     return body, meta, False
 
 
+# ---------------------------------------------------------------- 战绩查询
+def json_bytes(code: int, message: str) -> bytes:
+    return json.dumps({"code": code, "message": message, "data": None},
+                      ensure_ascii=False).encode("utf-8")
+
+
+def scrub_upstream(body: bytes) -> bytes:
+    """上游把内部地址、堆栈带进 message 时统一换成一句对外文案，不在页面暴露服务细节。"""
+    try:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return json_bytes(502, "战绩服务暂时不可用，请稍后重试")
+    if not isinstance(payload, dict):
+        return json_bytes(502, "战绩服务暂时不可用，请稍后重试")
+    raw = str(payload.get("message") or payload.get("msg") or "")
+    if re.search(r"https?://|Traceback|(?:shallow|delta-test)\.|File \"|X-Framework-Token|X-API-Key", raw, re.I):
+        payload["message"] = "战绩服务暂时不可用，请稍后重试"
+        if "msg" in payload:
+            payload["msg"] = payload["message"]
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def mock_qr_svg() -> str:
+    """演示用的伪二维码：定位块 + 点阵 + 中心「演示」标记，纯本地生成。"""
+    size, cell, pad = 21, 9, 6
+    side = size * cell + pad * 2
+    parts = [f'<rect width="{side}" height="{side}" fill="#ffffff"/>']
+    for ox, oy in ((0, 0), (size - 7, 0), (0, size - 7)):
+        parts.append(f'<rect x="{pad + ox * cell}" y="{pad + oy * cell}" width="{7 * cell}" height="{7 * cell}" fill="#11151c"/>')
+        parts.append(f'<rect x="{pad + (ox + 1) * cell}" y="{pad + (oy + 1) * cell}" width="{5 * cell}" height="{5 * cell}" fill="#ffffff"/>')
+        parts.append(f'<rect x="{pad + (ox + 2) * cell}" y="{pad + (oy + 2) * cell}" width="{3 * cell}" height="{3 * cell}" fill="#11151c"/>')
+    for y in range(size):
+        for x in range(size):
+            if (x < 8 and y < 8) or (x > size - 9 and y < 8) or (x < 8 and y > size - 9):
+                continue
+            if 7 <= x <= 13 and 7 <= y <= 13:
+                continue
+            if (x * 5 + y * 3 + x * y) % 7 < 3:
+                parts.append(f'<rect x="{pad + x * cell}" y="{pad + y * cell}" width="{cell - 1}" height="{cell - 1}" fill="#11151c"/>')
+    cx = pad + 7 * cell
+    parts.append(f'<rect x="{cx}" y="{cx}" width="{7 * cell}" height="{7 * cell}" rx="7" fill="#ffffff"/>')
+    parts.append(f'<text x="{cx + 31}" y="{cx + 44}" text-anchor="middle" font-family="sans-serif" '
+                 f'font-size="13" font-weight="600" fill="#2470c4">演示</text>')
+    return ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 %d %d\">%s</svg>"
+            % (side, side, side, side, "".join(parts)))
+
+
+def record_mock(action: str, query: dict) -> bytes:
+    """离线演示：二维码给一张占位图，状态模拟一次等待，其余读内置样例。"""
+    raw_token = str((query.get("token") or [""])[0] or "")
+    if action == "qr":
+        data = {
+            "expire": int(time.time() * 1000) + 120000,
+            "frameworkToken": "mocktoken0000demo",
+            "qr_image": "data:image/svg+xml;base64," + base64.b64encode(mock_qr_svg().encode("utf-8")).decode("ascii"),
+        }
+        return json.dumps({"code": 0, "message": "成功（演示数据）", "data": data},
+                          ensure_ascii=False).encode("utf-8")
+    if action == "status":
+        # 第一次轮询停一秒再放行，方便看清二维码与倒计时
+        token = (raw_token or "")
+        hits = _mock_polls.get(token, 0) + 1
+        _mock_polls[token] = hits
+        return json.dumps({"code": 0, "message": "成功（演示数据）",
+                           "data": {"code": 0, "msg": "等待扫码" if hits < 2 else "扫码成功",
+                                    "status": "pending" if hits < 2 else "done",
+                                    "expire": int(time.time() * 1000) + 120000}},
+                          ensure_ascii=False).encode("utf-8")
+
+    path = MOCK_DIR / RECORD_MOCK_FILES[action]
+    if not path.exists():
+        return json_bytes(500, "缺少演示数据")
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if action == "record":
+        try:
+            size = max(1, min(int((query.get("size") or ["20"])[0]), 20))
+        except ValueError:
+            size = 20
+        data = payload.get("data") or {}
+        inner = data.get("data") if isinstance(data.get("data"), dict) else data
+        items = inner.get("list") or []
+        inner["list"] = items[:size]
+        if isinstance(data.get("data"), dict):
+            data["data"] = inner
+        else:
+            payload["data"] = inner
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def record_upstream(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
+    base = cfg.get("record_base") or ""
+    if not base:
+        return json_bytes(503, "战绩服务未配置：请在 config.json 填写 record_base 与 record_api_key"), {"status": "503"}
+
+    url = base + RECORD_ACTIONS[action]
+    if params:
+        url += "?" + urlencode(params)
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "triangle-data-platform/1.0",
+    }
+    if cfg.get("record_api_key"):
+        headers["X-API-Key"] = cfg["record_api_key"]
+    if action in RECORD_TOKEN_ACTIONS and params.get("token"):
+        headers["X-Framework-Token"] = params["token"]
+
+    req = Request(url, headers=headers)
+    try:
+        with urlopen(req, timeout=RECORD_TIMEOUT) as resp:
+            return scrub_upstream(resp.read()), {}
+    except HTTPError as exc:
+        body = exc.read()
+        if body:
+            return scrub_upstream(body), {"status": str(exc.code)}
+        return json_bytes(exc.code, "战绩服务返回空响应"), {"status": str(exc.code)}
+    except (URLError, OSError) as exc:
+        print(f"[warn] 战绩上游连接失败：{exc}")
+        return json_bytes(502, "战绩服务暂时不可用，请稍后重试"), {"status": "502"}
+
+
+def record_response(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
+    """operators 是静态对照表，缓存一小时；其余每次实时取（数据跟着账号走）。"""
+    if action != "operators":
+        return record_upstream(action, params, cfg)
+
+    now = time.time()
+    with _record_lock:
+        hit = _record_cache.get(action)
+        if hit and now - hit[0] < RECORD_OPERATORS_TTL:
+            return hit[1], {"cached": "1"}
+    body, meta = record_upstream(action, params, cfg)
+    if meta.get("status") in (None, "200"):
+        with _record_lock:
+            _record_cache[action] = (now, body)
+    return body, meta
+
+
 # ---------------------------------------------------------------- 图片
 def fetch_image(target: str) -> tuple[bytes, str] | tuple[None, None]:
     """按白名单抓取图标并缓存；返回 (内容, Content-Type)。"""
@@ -278,6 +456,10 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
+        if path.startswith("/api/record/"):
+            self._serve_record(path[len("/api/record/"):], parsed.query)
+            return
+
         if path.startswith("/api/"):
             self._json_error(404, "接口不存在")
             return
@@ -287,6 +469,49 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._serve_static(path)
+
+    def _serve_record(self, action: str, query: str) -> None:
+        """战绩代理：只认白名单 action 与固定参数名，凭证改走请求头。"""
+        if action not in RECORD_ACTIONS:
+            self._json_error(404, "接口不存在")
+            return
+
+        raw = parse_qs(query)
+        if self.config.get("record_mock"):
+            self._send(200, record_mock(action, raw), "application/json; charset=utf-8",
+                       {"Cache-Control": "no-store", "X-Mock": "1"})
+            return
+
+        params: dict[str, str] = {}
+        if action in RECORD_TOKEN_ACTIONS:
+            token = (raw.get("token") or [""])[0].strip()
+            if not RECORD_TOKEN_RE.match(token):
+                self._json_error(400, "登录凭证无效，请重新扫码")
+                return
+            params["token"] = token
+
+        if action in ("report", "record"):
+            queue = (raw.get("queue") or ["sol"])[0].strip().lower()
+            params["queue"] = queue if queue in RECORD_QUEUES else "sol"
+
+        if action == "record":
+            try:
+                size = max(1, min(int((raw.get("size") or ["20"])[0]), 20))
+            except ValueError:
+                size = 20
+            params["size"] = str(size)
+            after = (raw.get("after") or [""])[0].strip()
+            if after and RECORD_AFTER_RE.match(after):
+                params["after"] = after
+
+        body, meta = record_response(action, params, self.config)
+        status = int(meta.get("status") or 200)
+        if status not in (200, 400, 401, 403, 404, 429, 500, 502, 503):
+            status = 502
+        self._send(status, body, "application/json; charset=utf-8", {
+            "Cache-Control": "no-store",
+            "X-Cache": "hit" if meta.get("cached") else "miss",
+        })
 
     def _serve_image(self, query: str) -> None:
         target = (parse_qs(query).get("u") or [""])[0]
@@ -335,6 +560,7 @@ def main() -> None:
     print("三角洲数据展示平台已启动")
     print(f"  地址：http://{cfg['host']}:{cfg['port']}")
     print(f"  数据：{mode}　缓存 {cfg['cache_ttl']} 秒")
+    print("  战绩：" + ("演示数据（未配置战绩通道）" if cfg["record_mock"] else "实时数据"))
     if cfg["mock"]:
         print("  提示：把密钥写进 config.json 或环境变量 YUNMAKU_API_KEY 即可切换实时数据")
     try:

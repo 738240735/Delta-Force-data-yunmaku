@@ -1,0 +1,25 @@
+{
+  "code": 0,
+  "message": "成功（演示数据）",
+  "data": {
+    "data": {
+      "payload": {
+        "stats": {
+          "rankpoint": 3260,
+          "solEscaperatio": 0.412,
+          "solKdratio": 1.86,
+          "solTotal": 186,
+          "solTotalFight": 186,
+          "solDuration": 118400,
+          "solTotalKill": 742,
+          "solTotalEscape": 77,
+          "solCarryTeamMateassets": 23500000
+        },
+        "sol": {
+          "total_bring_mandelbrick": 28,
+          "profit_loss_ratio": -6.4
+        }
+      }
+    }
+  }
+}

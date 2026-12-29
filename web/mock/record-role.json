@@ -1,0 +1,20 @@
+{
+  "code": 0,
+  "message": "成功（演示数据）",
+  "data": {
+    "data": {
+      "name": "演示玩家",
+      "game_open_id": "DEMO-0001",
+      "icon": "",
+      "level": 42,
+      "payload": {
+        "openid": "DEMO-0001",
+        "icon": "",
+        "noncurrentAsset": 48200000,
+        "currentAsset": 12600000,
+        "totalPrice": 60800000,
+        "hafcoinnum": 1860000
+      }
+    }
+  }
+}

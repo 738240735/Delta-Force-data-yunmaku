@@ -559,6 +559,114 @@ table.table {
 }
 .prose pre code { background: none; padding: 0; }
 
+/* ---------------- 战绩查询 ---------------- */
+.rc-auth {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 244px;
+  gap: 26px;
+  padding: 22px 24px;
+  align-items: center;
+}
+
+.rc-auth-title { font-size: 15px; font-weight: 650; }
+
+.rc-steps { margin: 14px 0 16px; display: grid; gap: 9px; }
+
+.rc-step { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12.5px; }
+
+.rc-step b {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+
+.rc-status { margin-top: 12px; min-height: 18px; font-size: 12.5px; color: var(--muted); }
+
+.rc-note { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+
+/* 二维码必须保持白底，深色主题下也不改，否则手机扫不出来 */
+.rc-qr {
+  width: 220px;
+  height: 220px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  overflow: hidden;
+}
+
+.rc-qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+.rc-qr-ph { padding: 0 12px; font-size: 12px; line-height: 1.7; color: #8b97a8; text-align: center; }
+
+.rc-player { display: flex; align-items: center; gap: 16px; padding: 16px 18px; flex-wrap: wrap; }
+
+.rc-id { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+
+.rc-avatar {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--primary-weak);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.rc-name { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 650; }
+
+.rc-name em { font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+
+.rc-meta { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+
+.rc-assets { display: flex; gap: 22px; }
+
+.rc-asset span { display: block; font-size: 11.5px; color: var(--muted); }
+
+.rc-asset b {
+  display: block;
+  margin-top: 3px;
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-asset.hl b { color: var(--primary); }
+
+.card-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+
+.rc-list { padding: 4px 0 6px; }
+
+.rc-row { display: flex; align-items: center; gap: 12px; padding: 8px 16px; font-size: 12.5px; }
+
+.rc-row + .rc-row { border-top: 1px solid var(--border); }
+
+.rc-row span { color: var(--muted); flex: none; }
+
+.rc-row b { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+
+.rc-foot {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+
 /* ---------------- 移动端 ---------------- */
 .scrim {
   display: none;
@@ -584,10 +692,18 @@ table.table {
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .topbar { padding: 0 12px; gap: 8px; }
   .hide-sm { display: none; }
+  .rc-auth { grid-template-columns: minmax(0, 1fr) 200px; gap: 18px; padding: 18px; }
+  .rc-qr { width: 200px; height: 200px; }
+  .rc-assets { width: 100%; gap: 16px; justify-content: space-between; }
+  .rc-asset b { font-size: 15px; }
+  .rc-foot { justify-content: stretch; }
+  .rc-foot .btn { flex: 1; }
 }
 
 @media (max-width: 560px) {
   .kpis, .idx-grid { grid-template-columns: minmax(0, 1fr); }
   .kpi .value { font-size: 19px; }
   .pager { flex-wrap: wrap; }
+  .rc-auth { grid-template-columns: minmax(0, 1fr); }
+  .rc-qr { width: 180px; height: 180px; justify-self: start; }
 }

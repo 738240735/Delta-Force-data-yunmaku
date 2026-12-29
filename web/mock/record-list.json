@@ -1,0 +1,190 @@
+{
+  "code": 0,
+  "message": "成功（演示数据）",
+  "data": {
+    "data": {
+      "list": [
+        {
+          "room_id": "DEMO-0001",
+          "map_id": 2201,
+          "event_time": "2026-12-28 21:14:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-28 21:14:00",
+            "mapId": 2201,
+            "killCnt": 3,
+            "gainedPrice": 1286000,
+            "ProfitLoss": 412000,
+            "armedForceId": 9001,
+            "gameTime": 1860,
+            "collections": [{ "n": 1 }, { "n": 2 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0002",
+          "map_id": 3901,
+          "event_time": "2026-12-28 19:48:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-28 19:48:00",
+            "mapId": 3901,
+            "killCnt": 0,
+            "gainedPrice": 0,
+            "ProfitLoss": -386000,
+            "armedForceId": 9002,
+            "gameTime": 920,
+            "collections": []
+          }
+        },
+        {
+          "room_id": "DEMO-0003",
+          "map_id": 2201,
+          "event_time": "2026-12-27 23:02:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-27 23:02:00",
+            "mapId": 2201,
+            "killCnt": 5,
+            "gainedPrice": 2418000,
+            "ProfitLoss": 1004000,
+            "armedForceId": 9001,
+            "gameTime": 2240,
+            "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0004",
+          "map_id": 3901,
+          "event_time": "2026-12-27 16:35:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-27 16:35:00",
+            "mapId": 3901,
+            "killCnt": 2,
+            "gainedPrice": 764000,
+            "ProfitLoss": 152000,
+            "armedForceId": 9003,
+            "gameTime": 1540,
+            "collections": [{ "n": 1 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0005",
+          "map_id": 2201,
+          "event_time": "2026-12-26 22:21:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-26 22:21:00",
+            "mapId": 2201,
+            "killCnt": 1,
+            "gainedPrice": 0,
+            "ProfitLoss": -1240000,
+            "armedForceId": 9002,
+            "gameTime": 1680,
+            "collections": []
+          }
+        },
+        {
+          "room_id": "DEMO-0006",
+          "map_id": 2201,
+          "event_time": "2026-12-26 20:07:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-26 20:07:00",
+            "mapId": 2201,
+            "killCnt": 4,
+            "gainedPrice": 1932000,
+            "ProfitLoss": 706000,
+            "armedForceId": 9001,
+            "gameTime": 2010,
+            "collections": [{ "n": 1 }, { "n": 2 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0007",
+          "map_id": 3901,
+          "event_time": "2026-12-25 21:40:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-25 21:40:00",
+            "mapId": 3901,
+            "killCnt": 6,
+            "gainedPrice": 3124000,
+            "ProfitLoss": 1682000,
+            "armedForceId": 9003,
+            "gameTime": 2480,
+            "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }, { "n": 4 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0008",
+          "map_id": 2201,
+          "event_time": "2026-12-25 15:12:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-25 15:12:00",
+            "mapId": 2201,
+            "killCnt": 0,
+            "gainedPrice": 288000,
+            "ProfitLoss": -142000,
+            "armedForceId": 9002,
+            "gameTime": 1120,
+            "collections": [{ "n": 1 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0009",
+          "map_id": 3901,
+          "event_time": "2026-12-24 22:58:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-24 22:58:00",
+            "mapId": 3901,
+            "killCnt": 3,
+            "gainedPrice": 1526000,
+            "ProfitLoss": 512000,
+            "armedForceId": 9001,
+            "gameTime": 1930,
+            "collections": [{ "n": 1 }, { "n": 2 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0010",
+          "map_id": 2201,
+          "event_time": "2026-12-24 18:22:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-24 18:22:00",
+            "mapId": 2201,
+            "killCnt": 2,
+            "gainedPrice": 0,
+            "ProfitLoss": -628000,
+            "armedForceId": 9003,
+            "gameTime": 1340,
+            "collections": []
+          }
+        },
+        {
+          "room_id": "DEMO-0011",
+          "map_id": 2201,
+          "event_time": "2026-12-23 21:31:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-23 21:31:00",
+            "mapId": 2201,
+            "killCnt": 7,
+            "gainedPrice": 3864000,
+            "ProfitLoss": 2144000,
+            "armedForceId": 9001,
+            "gameTime": 2620,
+            "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }]
+          }
+        },
+        {
+          "room_id": "DEMO-0012",
+          "map_id": 3901,
+          "event_time": "2026-12-23 13:05:00",
+          "raw_record": {
+            "dtEventTime": "2026-12-23 13:05:00",
+            "mapId": 3901,
+            "killCnt": 1,
+            "gainedPrice": 462000,
+            "ProfitLoss": 84000,
+            "armedForceId": 9002,
+            "gameTime": 1460,
+            "collections": [{ "n": 1 }]
+          }
+        }
+      ]
+    }
+  }
+}
