@@ -26,6 +26,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+import wegame
+
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "web"
 MOCK_DIR = WEB_DIR / "mock"
@@ -46,19 +48,11 @@ MOCK_FILES = {
     "/api/preparedness": "preparedness.json",
 }
 
-# ---------------------------------------------------------------- 战绩查询（可选模块）
-# 战绩数据来自一套需要扫码授权的个人数据接口：先用二维码换到一次性登录凭证
-# （frameworkToken），再凭证拉角色、汇总与对局列表。
-# 该服务的地址与密钥只从服务端配置读取，源码与页面里都不出现任何上游域名；
-# 没配置时该模块自动降级为演示数据，不影响行情页。
-RECORD_ACTIONS = {
-    "qr": "/api/v1/login/wegame/qr",
-    "status": "/api/v1/login/wegame/status",
-    "role": "/api/v1/df/wegame/role",
-    "report": "/api/v1/df/wegame/report",
-    "record": "/api/v1/df/wegame/record",
-    "operators": "/api/v1/df/object/operator2",
-}
+# ---------------------------------------------------------------- 战绩查询
+# 内置通道：用户用自己的手机 QQ 扫一次码，服务端直接向官方数据接口取
+# 角色、资产与最近对局，不需要任何密钥，也不经过任何第三方服务。
+# 凭证（openid / access_token）只留在服务端内存，浏览器只拿一个随机会话号。
+RECORD_ACTIONS = {"qr", "status", "role", "report", "record", "operators"}
 # 这几个 action 必须带登录凭证；凭证只走请求头，绝不拼进 URL（避免进日志/Referer）
 RECORD_TOKEN_ACTIONS = {"status", "role", "report", "record"}
 RECORD_QUEUES = {"sol"}
@@ -76,6 +70,8 @@ RECORD_OPERATORS_TTL = 3600
 _record_cache: dict[str, tuple[float, bytes]] = {}
 _record_lock = threading.Lock()
 _mock_polls: dict[str, int] = {}
+# 扫码会话（内置通道）：token -> QQ 登录会话，凭证只在服务端内存里
+_sessions = wegame.SessionStore()
 
 # 图片代理：只允许抓取这些域名的图（接口返回的 icon_url 就来自这里），
 # 走同源转发可以避开第三方图床的防盗链与直连不稳定。
@@ -108,8 +104,6 @@ def load_config(args: argparse.Namespace) -> dict:
     cfg = {
         "base_url": DEFAULT_BASE_URL,
         "api_key": "",
-        "record_base": "",
-        "record_api_key": "",
         "cache_ttl": DEFAULT_CACHE_TTL,
         "port": DEFAULT_PORT,
         "host": "127.0.0.1",
@@ -123,8 +117,6 @@ def load_config(args: argparse.Namespace) -> dict:
 
     cfg["base_url"] = os.environ.get("YUNMAKU_BASE_URL") or cfg["base_url"]
     cfg["api_key"] = os.environ.get("YUNMAKU_API_KEY") or cfg["api_key"]
-    cfg["record_base"] = os.environ.get("YUNMAKU_RECORD_BASE") or cfg["record_base"]
-    cfg["record_api_key"] = os.environ.get("YUNMAKU_RECORD_KEY") or cfg["record_api_key"]
     cfg["port"] = int(os.environ.get("PORT") or cfg["port"])
     cfg["host"] = os.environ.get("HOST") or cfg["host"]
     cfg["cache_ttl"] = int(os.environ.get("CACHE_TTL") or cfg["cache_ttl"])
@@ -137,10 +129,8 @@ def load_config(args: argparse.Namespace) -> dict:
     if force_mock:
         cfg["api_key"] = ""
     cfg["mock"] = force_mock or not cfg["api_key"]
-    # 战绩走独立通道：行情有没有密钥都不影响它，只看自己那套配置
-    cfg["record_base"] = str(cfg.get("record_base") or "").strip().rstrip("/")
-    cfg["record_api_key"] = str(cfg.get("record_api_key") or "").strip()
-    cfg["record_mock"] = force_mock or not (cfg["record_base"] and cfg["record_api_key"])
+    # 战绩只有一条通道：项目自带的扫码授权 + 官方数据接口，不需要任何密钥。
+    cfg["record_mock"] = force_mock
     return cfg
 
 
@@ -249,7 +239,7 @@ def scrub_upstream(body: bytes) -> bytes:
     if not isinstance(payload, dict):
         return json_bytes(502, "战绩服务暂时不可用，请稍后重试")
     raw = str(payload.get("message") or payload.get("msg") or "")
-    if re.search(r"https?://|Traceback|(?:shallow|delta-test)\.|File \"|X-Framework-Token|X-API-Key", raw, re.I):
+    if re.search(r"https?://|Traceback|File \"|X-Framework-Token|X-API-Key", raw, re.I):
         payload["message"] = "战绩服务暂时不可用，请稍后重试"
         if "msg" in payload:
             payload["msg"] = payload["message"]
@@ -323,48 +313,84 @@ def record_mock(action: str, query: dict) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def record_upstream(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
-    base = cfg.get("record_base") or ""
-    if not base:
-        return json_bytes(503, "战绩服务未配置：请在 config.json 填写 record_base 与 record_api_key"), {"status": "503"}
+def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
+    """内置通道：直连官方数据接口，不需要任何密钥。
 
-    url = base + RECORD_ACTIONS[action]
-    if params:
-        url += "?" + urlencode(params)
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "triangle-data-platform/1.0",
-    }
-    if cfg.get("record_api_key"):
-        headers["X-API-Key"] = cfg["record_api_key"]
-    if action in RECORD_TOKEN_ACTIONS and params.get("token"):
-        headers["X-Framework-Token"] = params["token"]
-
-    req = Request(url, headers=headers)
+    凭证（openid / access_token）只存在服务端内存的会话里，浏览器只拿到一个
+    随机会话号；退出授权后再用这个会话号就查不到任何东西。
+    """
     try:
-        with urlopen(req, timeout=RECORD_TIMEOUT) as resp:
-            return scrub_upstream(resp.read()), {}
-    except HTTPError as exc:
-        body = exc.read()
-        if body:
-            return scrub_upstream(body), {"status": str(exc.code)}
-        return json_bytes(exc.code, "战绩服务返回空响应"), {"status": str(exc.code)}
+        if action == "qr":
+            token, session = _sessions.create()
+            info = session.start()
+            info["frameworkToken"] = token
+            return (json.dumps({"code": 0, "message": "成功", "data": info},
+                               ensure_ascii=False).encode("utf-8"), {})
+
+        if action == "operators":
+            return (json.dumps(wegame.fetch_operators(), ensure_ascii=False).encode("utf-8"), {})
+
+        session = _sessions.get(params.get("token", ""))
+        if not session:
+            return json_bytes(401, "登录状态已失效，请重新扫码"), {"status": "401"}
+
+        if action == "status":
+            state = session.poll()
+            if state["state"] == "done":
+                info = session.finish(state.get("url", ""))
+                data = {"code": 0, "msg": "登录成功", "status": "done",
+                        "expire": info.get("expire", 0)}
+            else:
+                data = {"code": 0, "msg": state.get("msg", ""),
+                        "status": state["state"],
+                        "expire": int(time.time() * 1000) + 120000}
+            return (json.dumps({"code": 0, "message": "成功", "data": data},
+                               ensure_ascii=False).encode("utf-8"), {})
+
+        if not session.openid or not session.access_token:
+            return json_bytes(401, "登录状态已失效，请重新扫码"), {"status": "401"}
+
+        if action == "role":
+            info = wegame.ide({"iChartId": "317814", "iSubChartId": "317814",
+                               "sIdeToken": "QIRBwm", "seasonid": "0"},
+                              session.openid, session.access_token)
+            payload = wegame.build_role(info)
+            payload["data"]["data"]["payload"]["openid"] = session.openid
+            return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
+
+        if action == "report":
+            info = wegame.ide({"iChartId": "317814", "iSubChartId": "317814",
+                               "sIdeToken": "QIRBwm", "seasonid": "0"},
+                              session.openid, session.access_token)
+            payload = wegame.build_report(info)
+            return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
+
+        if action == "record":
+            resp = wegame.ide({"iChartId": "319386", "iSubChartId": "319386",
+                               "sIdeToken": "zMemOt", "type": "4", "page": "1"},
+                              session.openid, session.access_token)
+            payload = wegame.build_record(resp, int(params.get("size") or 20))
+            return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
+
+        return json_bytes(404, "接口不存在"), {"status": "404"}
+    except wegame.LoginError as exc:
+        return json_bytes(502, str(exc)), {"status": "502"}
     except (URLError, OSError) as exc:
-        print(f"[warn] 战绩上游连接失败：{exc}")
+        print(f"[warn] 战绩官方接口连接失败：{exc}")
         return json_bytes(502, "战绩服务暂时不可用，请稍后重试"), {"status": "502"}
 
 
 def record_response(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
     """operators 是静态对照表，缓存一小时；其余每次实时取（数据跟着账号走）。"""
     if action != "operators":
-        return record_upstream(action, params, cfg)
+        return record_official(action, params, cfg)
 
     now = time.time()
     with _record_lock:
         hit = _record_cache.get(action)
         if hit and now - hit[0] < RECORD_OPERATORS_TTL:
             return hit[1], {"cached": "1"}
-    body, meta = record_upstream(action, params, cfg)
+    body, meta = record_official(action, params, cfg)
     if meta.get("status") in (None, "200"):
         with _record_lock:
             _record_cache[action] = (now, body)
@@ -560,7 +586,7 @@ def main() -> None:
     print("三角洲数据展示平台已启动")
     print(f"  地址：http://{cfg['host']}:{cfg['port']}")
     print(f"  数据：{mode}　缓存 {cfg['cache_ttl']} 秒")
-    print("  战绩：" + ("演示数据（未配置战绩通道）" if cfg["record_mock"] else "实时数据"))
+    print("  战绩：" + ("演示数据（--mock）" if cfg["record_mock"] else "内置通道（手机 QQ 扫码，无需密钥）"))
     if cfg["mock"]:
         print("  提示：把密钥写进 config.json 或环境变量 YUNMAKU_API_KEY 即可切换实时数据")
     try:

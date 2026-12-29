@@ -636,7 +636,25 @@ async function loadPreparedness(force = false) {
 /* ---------------- 视图：战绩查询 ---------------- */
 const RC_KEY = "tdp-record-auth";
 /* 上游只给了这两个地图编号的固定映射，其余按编号直显，不做猜测 */
-const RC_MAPS = { 2201: "零号大坝", 3901: "航天基地" };
+const RC_MAPS = {
+  2231: "零号大坝·前夜", 2232: "零号大坝·永夜", 2201: "零号大坝·常规", 2202: "零号大坝·机密",
+  2212: "零号大坝·机密单排",
+  1901: "长弓溪谷·常规", 1902: "长弓溪谷·机密", 1912: "长弓溪谷·机密单排",
+  3901: "航天基地·机密", 3902: "航天基地·绝密",
+  8102: "巴克什·机密", 8103: "巴克什·绝密", 8803: "潮汐监狱·绝密",
+  34: "烬区·占领", 33: "烬区·攻防", 54: "攀升·攻防", 75: "临界点·攻防",
+  103: "攀升·占领", 107: "沟壕战·攻防", 108: "沟壕战·占领",
+  111: "断轨·攻防", 112: "断轨·占领", 113: "贯穿·攻防", 114: "贯穿·占领",
+  117: "攀升·钢铁洪流", 121: "刀锋·攻防", 122: "刀锋·占领", 210: "临界点·占领",
+  227: "沟壕战·钢铁洪流", 302: "风暴眼·攻防", 303: "风暴眼·占领",
+  516: "沟壕战·霰弹风暴", 517: "攀升·霰弹风暴", 526: "断轨·钢铁洪流",
+};
+
+const RC_OPERATORS = {
+  30009: "乌鲁鲁", 10010: "威龙", 10011: "无名", 30010: "深蓝",
+  30008: "牧羊人", 10012: "疾风", 10007: "红狼",
+  20004: "蛊", 20003: "蜂医", 40005: "露娜", 40010: "骇爪",
+};
 
 let rcToken = "";
 let rcExpire = 0;
@@ -703,12 +721,12 @@ function rcTier(score) {
   return "列兵";
 }
 
-/* 上游报错多是技术口径，转成用户能照做的说法 */
+/* 后台报错多是技术口径，转成用户能照做的说法 */
 function rcFriendly(message) {
   const text = String(message || "");
-  if (/未配置|503/.test(text)) return "战绩服务未配置，请先在 config.json 填写 record_base 与 record_api_key";
-  if (/frameworkToken|凭证|扫码|登录|授权/i.test(text)) return "登录状态已失效，请重新授权";
-  if (/密钥|401|403/.test(text)) return "战绩通道密钥无效，请检查 config.json 里的 record_api_key";
+  if (/登录|授权|凭证|扫码|frameworkToken/i.test(text)) return "登录状态已失效，请重新授权";
+  if (/未配置|暂不可用|503|502/.test(text)) return "战绩服务暂时不可用，请稍后重试";
+  if (/401|403/.test(text)) return "登录状态已失效，请重新授权";
   return text || "该账号暂未返回数据";
 }
 
@@ -718,6 +736,8 @@ function rcBattle(item, opMap) {
   const time = String(raw.dtEventTime || item.event_time || "");
   const opId = raw.armedForceId;
   const gain = Number(raw.gainedPrice || 0);
+  const escaped = raw.escape != null ? Number(raw.escape) === 1 : gain > 0;
+  const cols = Array.isArray(raw.collections) && raw.collections.length ? raw.collections.length : null;
   return {
     map: RC_MAPS[mapId] || (mapId != null ? `地图#${mapId}` : "—"),
     date: time.slice(5, 16),
@@ -725,9 +745,9 @@ function rcBattle(item, opMap) {
     kills: Number(raw.killCnt || 0),
     gain: gain,
     profit: Number(raw.ProfitLoss || 0),
-    cols: Array.isArray(raw.collections) ? raw.collections.length : 0,
+    cols: cols,
     mins: raw.gameTime ? Math.round(Number(raw.gameTime) / 60) : 0,
-    out: gain > 0,
+    out: escaped,
   };
 }
 
@@ -748,7 +768,7 @@ function rcRenderAuth(root) {
           </div>
           <button class="btn btn-primary" id="rc-scan">获取二维码</button>
           <div class="rc-status" id="rc-status"></div>
-          <div class="rc-note">登录凭证只保存在本机浏览器，随时可退出清除。</div>
+          <div class="rc-note">授权凭证只保存在服务端，本机只留一个会话号，随时可退出清除。</div>
         </div>
         <div class="rc-qr" id="rc-qr"><span class="rc-qr-ph">二维码显示在这里</span></div>
       </div>
@@ -879,7 +899,7 @@ async function rcLoad() {
   const stats = payload.stats || rpd.stats || rpd || {};
   const sol = payload.sol || rpd.sol || {};
 
-  const opMap = {};
+  const opMap = Object.assign({}, RC_OPERATORS);
   const opList = operators
     ? (Array.isArray(operators.data.list) ? operators.data.list
       : (operators.data.data && operators.data.data.list) || [])
@@ -982,7 +1002,7 @@ async function rcLoad() {
             <td class="right num">${fmtInt(b.kills)}</td>
             <td class="right num">${b.gain ? esc(rcMoney(b.gain)) : "—"}</td>
             <td class="right"><span class="delta ${deltaClass(b.profit)}">${b.profit ? esc((b.profit > 0 ? "+" : "") + rcMoney(b.profit)) : "—"}</span></td>
-            <td class="hide-sm right num">${b.cols}</td>
+            <td class="hide-sm right num">${b.cols == null ? "—" : b.cols}</td>
             <td class="hide-sm right muted nobreak">${b.mins ? b.mins + " 分" : "—"}</td>
           </tr>`).join("")}
         </tbody></table></div>` : `<div class="empty">暂无对局记录</div>`}
@@ -1023,9 +1043,10 @@ function viewAbout(root) {
       </div>
 
       <h3>战绩查询</h3>
-      <p>战绩属于账号隐私数据，必须由本人用手机扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 代理路由。
-        与行情模块相互独立：只有 <code>record_base</code> 与 <code>record_api_key</code> 都填好才会连上游，否则只展示演示数据。
-        登录凭证保存在本机浏览器的 <code>localStorage</code>，点「退出授权」即删除；服务端只做转发，不落盘。</p>
+      <p>战绩属于账号隐私数据，必须由本人用手机 QQ 扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 路由。
+        授权链路由本项目自带：扫码确认后由后端把一次性票据换成访问凭证，再直连游戏官方数据接口取数，
+        不需要任何密钥，也不经过第三方服务。
+        凭证只保存在服务端内存、两小时自动失效；浏览器只留一个本项目的会话号，点「退出授权」即删除。</p>
 
       <h3>本地运行</h3>
       <pre><code># 1. 放好密钥（二选一）

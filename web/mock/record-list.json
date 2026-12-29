@@ -14,7 +14,7 @@
             "killCnt": 3,
             "gainedPrice": 1286000,
             "ProfitLoss": 412000,
-            "armedForceId": 9001,
+            "armedForceId": 20003,
             "gameTime": 1860,
             "collections": [{ "n": 1 }, { "n": 2 }]
           }
@@ -29,7 +29,7 @@
             "killCnt": 0,
             "gainedPrice": 0,
             "ProfitLoss": -386000,
-            "armedForceId": 9002,
+            "armedForceId": 40005,
             "gameTime": 920,
             "collections": []
           }
@@ -44,7 +44,7 @@
             "killCnt": 5,
             "gainedPrice": 2418000,
             "ProfitLoss": 1004000,
-            "armedForceId": 9001,
+            "armedForceId": 20003,
             "gameTime": 2240,
             "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }]
           }
@@ -59,7 +59,7 @@
             "killCnt": 2,
             "gainedPrice": 764000,
             "ProfitLoss": 152000,
-            "armedForceId": 9003,
+            "armedForceId": 10007,
             "gameTime": 1540,
             "collections": [{ "n": 1 }]
           }
@@ -74,7 +74,7 @@
             "killCnt": 1,
             "gainedPrice": 0,
             "ProfitLoss": -1240000,
-            "armedForceId": 9002,
+            "armedForceId": 40005,
             "gameTime": 1680,
             "collections": []
           }
@@ -89,7 +89,7 @@
             "killCnt": 4,
             "gainedPrice": 1932000,
             "ProfitLoss": 706000,
-            "armedForceId": 9001,
+            "armedForceId": 20003,
             "gameTime": 2010,
             "collections": [{ "n": 1 }, { "n": 2 }]
           }
@@ -104,7 +104,7 @@
             "killCnt": 6,
             "gainedPrice": 3124000,
             "ProfitLoss": 1682000,
-            "armedForceId": 9003,
+            "armedForceId": 10007,
             "gameTime": 2480,
             "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }, { "n": 4 }]
           }
@@ -119,7 +119,7 @@
             "killCnt": 0,
             "gainedPrice": 288000,
             "ProfitLoss": -142000,
-            "armedForceId": 9002,
+            "armedForceId": 40005,
             "gameTime": 1120,
             "collections": [{ "n": 1 }]
           }
@@ -134,7 +134,7 @@
             "killCnt": 3,
             "gainedPrice": 1526000,
             "ProfitLoss": 512000,
-            "armedForceId": 9001,
+            "armedForceId": 20003,
             "gameTime": 1930,
             "collections": [{ "n": 1 }, { "n": 2 }]
           }
@@ -149,7 +149,7 @@
             "killCnt": 2,
             "gainedPrice": 0,
             "ProfitLoss": -628000,
-            "armedForceId": 9003,
+            "armedForceId": 10007,
             "gameTime": 1340,
             "collections": []
           }
@@ -164,7 +164,7 @@
             "killCnt": 7,
             "gainedPrice": 3864000,
             "ProfitLoss": 2144000,
-            "armedForceId": 9001,
+            "armedForceId": 20003,
             "gameTime": 2620,
             "collections": [{ "n": 1 }, { "n": 2 }, { "n": 3 }]
           }
@@ -179,7 +179,7 @@
             "killCnt": 1,
             "gainedPrice": 462000,
             "ProfitLoss": 84000,
-            "armedForceId": 9002,
+            "armedForceId": 40005,
             "gameTime": 1460,
             "collections": [{ "n": 1 }]
           }
