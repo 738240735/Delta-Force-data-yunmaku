@@ -1,16 +1,23 @@
-"""战绩数据通道：QQ 扫码登录 + 官方数据接口。
+"""战绩数据通道：QQ / 微信扫码登录 + 官方数据接口。
 
 整个模块只依赖 Python 标准库，不连接任何第三方服务，也不需要任何密钥：
-用户用自己的手机 QQ 扫一次码，服务端换到 openid / access_token，再用它读取
+用户用自己的手机 QQ 或微信扫一次码，服务端换到 openid / access_token，再用它读取
 段位、资产与最近对局。
 
-链路：
+QQ 链路：
     xlogin            -> 拿 pt_login_sig
     ptqrshow          -> 二维码图片 + qrsig
     ptqrlogin         -> 轮询扫码状态（66 待扫 / 67 已扫 / 0 成功 / 65 过期）
     oauth2.0/authorize-> 用扫码后的 cookie 换授权 code
     qcCodeToOpenId    -> 用 code 换 openid + access_token
-    /ide/             -> 数据接口（角色、货币、最近对局）
+
+微信链路：
+    connect/qrconnect -> 官方登录页签发的二维码（uuid）
+    connect/l/qrconnect -> 轮询扫码状态（408 待扫 / 404 已扫 / 405 成功 / 402 过期）
+    codeToOpenId      -> 用 code 换 openid + access_token
+
+两条链路最后都落到同一个数据接口：
+    /ide/             -> 角色、资产、最近对局（cookie 里的 acctype 区分 qc / wx）
 
 凭证只在服务端内存里保存，浏览器拿到的是一条随机会话号。
 """
@@ -30,16 +37,26 @@ import urllib.parse
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
-APPID = "101491592"          # 三角洲行动在 QQ 互联的应用 id
+APPID = "101491592"          # 三角洲行动在 QQ 互联 / 微信登录的应用 id
 LOGIN_APPID = "716027609"    # QQ 登录页 appid
 DAID = "383"
 LOGIN_JUMP = "https://graph.qq.com/oauth2.0/login_jump"
 REDIRECT_URI = ("https://milo.qq.com/comm-htdocs/login/qc_redirect.html"
                 "?parent_domain=https://df.qq.com&isMiloSDK=1&isPc=1")
 
+WX_APPID = "wxfa0c35392d06b82f"      # 官方登录页使用的微信应用 id
+WX_ORIGINAL_URL = "https://df.qq.com/cp/record202410ver/"
+WX_REDIRECT = ("https://iu.qq.com/comm-htdocs/login/milosdk/wx_pc_redirect.html"
+               "?appid=" + WX_APPID + "&sServiceType=undefined"
+               "&originalUrl=https%3A%2F%2Fdf.qq.com%2Fcp%2Frecord202410ver%2F"
+               "&oriOrigin=https%3A%2F%2Fdf.qq.com")
+
 PTUI_CB = re.compile(r"ptuiCB\s*\(\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*,\s*'(.*?)'\s*\)")
 CODE_IN_URL = re.compile(r"[?&]code=([^&]+)")
 JSONP = re.compile(r"\((\{.*?\})\)", re.S)
+WX_QR_PATH = re.compile(r"/connect/qrcode/([A-Za-z0-9_\-]{8,})")
+WX_ERRCODE = re.compile(r"wx_errcode=(\d+)")
+WX_CODE = re.compile(r"wx_code='([^']*)'")
 
 _SSL = ssl._create_unverified_context()
 _TIMEOUT = 20
@@ -134,6 +151,9 @@ def _pick_cookies(headers: dict) -> dict:
 class QqSession:
     """一次扫码会话：从生成二维码到换取 openid / access_token。"""
 
+    acctype = "qc"
+    platform = "qq"
+
     def __init__(self) -> None:
         self.cookies: dict[str, str] = {}
         self.qrsig = ""
@@ -214,7 +234,8 @@ class QqSession:
         return {"state": "pending", "msg": message or "等待扫码"}
 
     # ---------------------------------------------------------------- 换凭证
-    def finish(self, jump_url: str) -> dict:
+    def finish(self, state: dict) -> dict:
+        jump_url = str((state or {}).get("url") or "")
         if not jump_url.startswith("https://"):
             raise LoginError("登录跳转地址异常，请重新扫码")
 
@@ -272,6 +293,122 @@ class QqSession:
 
         self.openid = str(data.get("openid") or "")
         self.access_token = str(data.get("access_token") or "")
+        try:
+            self.expire = int(time.time() * 1000) + int(data.get("expires_in") or 7200) * 1000
+        except (TypeError, ValueError):
+            self.expire = int(time.time() * 1000) + 7200 * 1000
+        return {"openid": self.openid, "expire": self.expire}
+
+
+class WxSession:
+    """微信扫码会话。
+
+    二维码由官方登录页的 qrconnect 入口签发，扫的也是官方登录码，
+    所以不需要自备开放平台应用，同样不需要任何密钥。
+    """
+
+    acctype = "wx"
+    platform = "wx"
+
+    def __init__(self) -> None:
+        self.uuid = ""
+        self.openid = ""
+        self.access_token = ""
+        self.expire = 0
+
+    # ---------------------------------------------------------------- 二维码
+    def start(self) -> dict:
+        query = urllib.parse.urlencode({
+            "appid": WX_APPID, "scope": "snsapi_login",
+            "redirect_uri": WX_REDIRECT, "state": "1",
+            "login_type": "jssdk", "self_redirect": "true",
+            "ts": str(int(time.time() * 1000000)), "style": "black",
+        }, quote_via=urllib.parse.quote)
+        status, _headers, body = _http(
+            "GET", "https://open.weixin.qq.com/connect/qrconnect?" + query,
+            headers={"Referer": "https://df.qq.com/"})
+        if status != 200 or not body:
+            raise LoginError("微信二维码获取失败，请重试")
+        found = WX_QR_PATH.search(body.decode("utf-8", "ignore"))
+        if not found:
+            raise LoginError("微信二维码获取失败，请重试")
+        self.uuid = found.group(1)
+
+        status, _headers, img = _http(
+            "GET", "https://open.weixin.qq.com/connect/qrcode/" + self.uuid,
+            headers={"Referer": "https://open.weixin.qq.com/"})
+        if status != 200 or not img:
+            raise LoginError("微信二维码获取失败，请重试")
+        if img.startswith(b"\x89PNG"):
+            mime = "image/png"
+        elif img.startswith(b"\xff\xd8"):
+            mime = "image/jpeg"
+        elif img.startswith(b"GIF8"):
+            mime = "image/gif"
+        else:
+            raise LoginError("微信二维码获取失败，请重试")
+        return {
+            "qr_image": "data:" + mime + ";base64," + base64.b64encode(img).decode("ascii"),
+            "expire": int(time.time() * 1000) + 120000,
+        }
+
+    # ---------------------------------------------------------------- 轮询
+    def poll(self) -> dict:
+        """返回 {state, msg, code}；state 取值 pending / scanned / done / expired。"""
+        if not self.uuid:
+            raise LoginError("二维码已失效，请重新获取")
+        query = urllib.parse.urlencode({"uuid": self.uuid})
+        status, _headers, body = _http(
+            "GET", "https://lp.open.weixin.qq.com/connect/l/qrconnect?" + query,
+            headers={"Referer": "https://open.weixin.qq.com/"})
+        text = body.decode("utf-8", "ignore")
+        code_match = WX_ERRCODE.search(text)
+        if status != 200 or not code_match:
+            raise LoginError("登录状态查询失败，请稍后重试")
+        errcode = int(code_match.group(1))
+        wx_code = (WX_CODE.search(text).group(1) if WX_CODE.search(text) else "")
+        if errcode == 408:
+            return {"state": "pending", "msg": "等待扫码"}
+        if errcode == 404:
+            return {"state": "scanned", "msg": "已扫码，请在手机上确认登录"}
+        if errcode == 405 and wx_code:
+            return {"state": "done", "msg": "登录成功", "code": wx_code}
+        if errcode == 402:
+            return {"state": "expired", "msg": "二维码已过期，请重新获取"}
+        if errcode == 403:
+            return {"state": "expired", "msg": "扫码已取消，请重新获取"}
+        return {"state": "pending", "msg": "等待扫码"}
+
+    # ---------------------------------------------------------------- 换凭证
+    def finish(self, state: dict) -> dict:
+        wx_code = str((state or {}).get("code") or "")
+        if not wx_code:
+            raise LoginError("授权失败，请重新扫码登录")
+        query = urllib.parse.urlencode({
+            "callback": "", "appid": WX_APPID, "wxcode": wx_code,
+            "originalUrl": WX_ORIGINAL_URL, "wxcodedomain": "iu.qq.com",
+            "acctype": "wx", "sServiceType": "undefined",
+            "_": str(int(time.time() * 1000000)),
+        })
+        status, _headers, body = _http(
+            "GET", "https://apps.game.qq.com/ams/ame/codeToOpenId.php?" + query,
+            headers={"Referer": "https://df.qq.com/"})
+        if status != 200 or not body:
+            raise LoginError("账号凭证获取失败，请重新扫码登录")
+        try:
+            outer = json.loads(body.decode("utf-8", "ignore"))
+        except json.JSONDecodeError:
+            raise LoginError("账号凭证获取失败，请重新扫码登录")
+        if str(outer.get("iRet", "")) != "0":
+            raise LoginError("账号凭证获取失败，请重新扫码登录")
+        try:
+            data = json.loads(outer.get("sMsg") or "{}")
+        except json.JSONDecodeError:
+            raise LoginError("账号凭证解析失败，请重新扫码登录")
+        self.openid = str(data.get("openid") or "")
+        self.access_token = str(data.get("access_token") or "")
+        if not self.openid or not self.access_token:
+            raise LoginError("账号凭证获取失败，请重新扫码登录")
         try:
             self.expire = int(time.time() * 1000) + int(data.get("expires_in") or 7200) * 1000
         except (TypeError, ValueError):
@@ -502,9 +639,9 @@ class SessionStore:
         self._data: dict[str, tuple[float, QqSession]] = {}
         self._lock = threading.Lock()
 
-    def create(self) -> tuple[str, QqSession]:
+    def create(self, platform: str = "qq") -> tuple[str, QqSession | WxSession]:
         token = "qr" + base64.urlsafe_b64encode(random.getrandbits(192).to_bytes(24, "big")).decode().strip("=")
-        session = QqSession()
+        session = WxSession() if platform == "wx" else QqSession()
         with self._lock:
             now = time.time()
             for key, (ts, _s) in list(self._data.items()):
@@ -513,7 +650,7 @@ class SessionStore:
             self._data[token] = (now, session)
         return token, session
 
-    def get(self, token: str) -> QqSession | None:
+    def get(self, token: str) -> QqSession | WxSession | None:
         with self._lock:
             hit = self._data.get(token)
             if not hit:

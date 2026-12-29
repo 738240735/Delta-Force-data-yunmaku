@@ -275,9 +275,11 @@ def record_mock(action: str, query: dict) -> bytes:
     """离线演示：二维码给一张占位图，状态模拟一次等待，其余读内置样例。"""
     raw_token = str((query.get("token") or [""])[0] or "")
     if action == "qr":
+        platform = "wx" if str((query.get("platform") or [""])[0]) == "wx" else "qq"
         data = {
             "expire": int(time.time() * 1000) + 120000,
             "frameworkToken": "mocktoken0000demo",
+            "platform": platform,
             "qr_image": "data:image/svg+xml;base64," + base64.b64encode(mock_qr_svg().encode("utf-8")).decode("ascii"),
         }
         return json.dumps({"code": 0, "message": "成功（演示数据）", "data": data},
@@ -321,9 +323,11 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
     """
     try:
         if action == "qr":
-            token, session = _sessions.create()
+            platform = "wx" if (params.get("platform") or "").lower() in ("wx", "wechat", "weixin") else "qq"
+            token, session = _sessions.create(platform)
             info = session.start()
             info["frameworkToken"] = token
+            info["platform"] = platform
             return (json.dumps({"code": 0, "message": "成功", "data": info},
                                ensure_ascii=False).encode("utf-8"), {})
 
@@ -337,7 +341,7 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
         if action == "status":
             state = session.poll()
             if state["state"] == "done":
-                info = session.finish(state.get("url", ""))
+                info = session.finish(state)
                 data = {"code": 0, "msg": "登录成功", "status": "done",
                         "expire": info.get("expire", 0)}
             else:
@@ -353,7 +357,7 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
         if action == "role":
             info = wegame.ide({"iChartId": "317814", "iSubChartId": "317814",
                                "sIdeToken": "QIRBwm", "seasonid": "0"},
-                              session.openid, session.access_token)
+                              session.openid, session.access_token, session.acctype)
             payload = wegame.build_role(info)
             payload["data"]["data"]["payload"]["openid"] = session.openid
             return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
@@ -361,14 +365,14 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
         if action == "report":
             info = wegame.ide({"iChartId": "317814", "iSubChartId": "317814",
                                "sIdeToken": "QIRBwm", "seasonid": "0"},
-                              session.openid, session.access_token)
+                              session.openid, session.access_token, session.acctype)
             payload = wegame.build_report(info)
             return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
 
         if action == "record":
             resp = wegame.ide({"iChartId": "319386", "iSubChartId": "319386",
                                "sIdeToken": "zMemOt", "type": "4", "page": "1"},
-                              session.openid, session.access_token)
+                              session.openid, session.access_token, session.acctype)
             payload = wegame.build_record(resp, int(params.get("size") or 20))
             return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
 
@@ -509,6 +513,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         params: dict[str, str] = {}
+        if action == "qr":
+            platform = (raw.get("platform") or ["qq"])[0].strip().lower()
+            params["platform"] = "wx" if platform in ("wx", "wechat", "weixin", "wechat") else "qq"
+
         if action in RECORD_TOKEN_ACTIONS:
             token = (raw.get("token") or [""])[0].strip()
             if not RECORD_TOKEN_RE.match(token):

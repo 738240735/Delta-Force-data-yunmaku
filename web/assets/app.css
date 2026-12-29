@@ -570,6 +570,37 @@ table.table {
 
 .rc-auth-title { font-size: 15px; font-weight: 650; }
 
+/* 账号区切换：QQ 区 / 微信区，选中态实心，未选中留白 */
+.rc-seg {
+  margin-top: 12px;
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+}
+
+.rc-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+
+.rc-seg button:hover { color: var(--text); }
+
+.rc-seg button.on {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+
 .rc-steps { margin: 14px 0 16px; display: grid; gap: 9px; }
 
 .rc-step { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 12.5px; }

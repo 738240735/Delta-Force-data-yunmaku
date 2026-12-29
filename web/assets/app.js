@@ -659,6 +659,7 @@ const RC_OPERATORS = {
 let rcToken = "";
 let rcExpire = 0;
 let rcMsg = "";
+let rcPlatform = "qq";
 let rcPoll = null;
 let rcTick = null;
 
@@ -751,19 +752,28 @@ function rcBattle(item, opMap) {
   };
 }
 
+function rcPlatformName(platform) {
+  return platform === "wx" ? "微信" : "QQ";
+}
+
 function rcRenderAuth(root) {
   rcStop();
   rcToken = "";
   rcExpire = 0;
   rcMsg = "";
+  const isWx = rcPlatform === "wx";
   root.innerHTML = `
     <div class="card">
       <div class="rc-auth">
         <div class="rc-auth-side">
           <div class="rc-auth-title">扫码绑定游戏账号</div>
+          <div class="rc-seg" id="rc-platform">
+            <button type="button" class="${isWx ? "" : "on"}" data-platform="qq">QQ 区</button>
+            <button type="button" class="${isWx ? "on" : ""}" data-platform="wx">微信区</button>
+          </div>
           <div class="rc-steps">
-            <div class="rc-step"><b>1</b><span>点击「获取二维码」</span></div>
-            <div class="rc-step"><b>2</b><span>用手机 QQ 扫码，并在手机上确认登录</span></div>
+            <div class="rc-step"><b>1</b><span>选好账号类型，点「获取二维码」</span></div>
+            <div class="rc-step"><b>2</b><span>用手机${rcPlatformName(rcPlatform)}扫码，并在手机上确认登录</span></div>
             <div class="rc-step"><b>3</b><span>确认后本页自动读取段位、资产与最近对局</span></div>
           </div>
           <button class="btn btn-primary" id="rc-scan">获取二维码</button>
@@ -773,7 +783,15 @@ function rcRenderAuth(root) {
         <div class="rc-qr" id="rc-qr"><span class="rc-qr-ph">二维码显示在这里</span></div>
       </div>
     </div>`;
-  $("#rc-scan").addEventListener("click", rcStart);
+  $("#rc-scan").addEventListener("click", () => rcStart());
+  $("#rc-platform").addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-platform]");
+    if (!btn) return;
+    const next = btn.getAttribute("data-platform");
+    if (next === rcPlatform) return;
+    rcPlatform = next;
+    rcRenderAuth($("#view"));
+  });
 }
 
 function rcExpired(text) {
@@ -792,8 +810,9 @@ async function rcStart() {
   rcMsg = "正在获取二维码…";
   rcPaint();
   try {
-    const res = await api("record/qr");
+    const res = await api("record/qr", { platform: rcPlatform });
     const data = res.data || {};
+    if (data.platform) rcPlatform = String(data.platform) === "wx" ? "wx" : "qq";
     const image = String(data.qr_image || "");
     const src = /^data:image\//i.test(image) ? image : safeUrl(image);
     if (!src) throw new Error("二维码获取失败，请重试");
@@ -825,7 +844,7 @@ async function rcPollOnce() {
     const status = String(data.status || (Number(data.code) === 0 ? "done" : ""));
     if (status === "done") {
       rcStop();
-      rcSaveAuth({ token: rcToken, at: Date.now() });
+      rcSaveAuth({ token: rcToken, at: Date.now(), platform: rcPlatform });
       const root = $("#view");
       root.innerHTML = `<div id="rc-body"><div class="empty">授权成功，正在读取战绩…</div></div>`;
       return rcLoad();
@@ -1043,8 +1062,8 @@ function viewAbout(root) {
       </div>
 
       <h3>战绩查询</h3>
-      <p>战绩属于账号隐私数据，必须由本人用手机 QQ 扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 路由。
-        授权链路由本项目自带：扫码确认后由后端把一次性票据换成访问凭证，再直连游戏官方数据接口取数，
+      <p>战绩属于账号隐私数据，必须由本人扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 路由。
+        QQ 区与微信区各扫各码：扫码确认后由后端把一次性票据换成访问凭证，再直连游戏官方数据接口取数，
         不需要任何密钥，也不经过第三方服务。
         凭证只保存在服务端内存、两小时自动失效；浏览器只留一个本项目的会话号，点「退出授权」即删除。</p>
 
