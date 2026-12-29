@@ -3,7 +3,7 @@
 
 const NAV = [
   {
-    group: "行情",
+    group: "",
     items: [
       { id: "market", title: "交易大盘", ico: "M3 13h4v8H3zM10 7h4v14h-4zM17 3h4v18h-4z" },
       { id: "trade", title: "交易行", ico: "M4 6h16M4 12h16M4 18h10" },
@@ -11,12 +11,6 @@ const NAV = [
       { id: "preparedness", title: "战备值", ico: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" },
       { id: "crafting", title: "特勤处制造", ico: "M14 3l7 7-4 4-7-7zM3 14l7 7M4 21l4-4M14 4l-3 3" },
       { id: "record", title: "战绩查询", ico: "M7 4h10v5a5 5 0 0 1-10 0zM12 14v4M9 20h6M17 6h2v2a3 3 0 0 1-3 3M7 6H5v2a3 3 0 0 0 3 3" },
-    ],
-  },
-  {
-    group: "关于",
-    items: [
-      { id: "about", title: "接口与部署", ico: "M12 3a9 9 0 100 18 9 9 0 000-18zM12 8h.01M11 12h2v5h-2z" },
     ],
   },
 ];
@@ -28,18 +22,18 @@ const TITLES = {
   preparedness: "战备值",
   crafting: "特勤处制造",
   record: "战绩查询",
-  about: "接口与部署",
 };
 
 /* 站点信息由后台填写，前台启动时从 /api/site 拉一份覆盖这里 */
 const SITE = {
   name: "三角洲数据",
-  subtitle: "云码库 API 开放数据",
+  subtitle: "",
+  logo: "",
   title: "三角洲数据展示平台",
   description: "",
-  footer_text: "数据来自云码库 API",
-  footer_url: "https://api.yunmaku.com",
-  footer_url_text: "api.yunmaku.com",
+  footer_text: "",
+  footer_url: "",
+  footer_url_text: "",
 };
 
 const CATEGORIES = [
@@ -67,8 +61,6 @@ const state = {
   craftLevel: "",
   craftSort: "estimated_profit",
   craftOrder: "desc",
-  cost: 0,
-  balance: "",
   loading: false,
   stale: "",
   errEpoch: false,
@@ -162,14 +154,18 @@ function rangeBar(range, current) {
 }
 
 /* ---------------- 数据请求 ---------------- */
+/* 对外文案：只说明「取不到数据」，不暴露任何配置项、上游名称或后台操作路径 */
 const MESSAGES = {
-  401: "密钥无效：请在 config.json 或环境变量 YUNMAKU_API_KEY 里填写有效的 API 密钥",
-  402: "点数不足：请到云码库控制台充值后再试",
-  403: "接口未开放：需在云码库后台「计费规则」登记该接口，或把「未登记接口的调用」切成按点放行",
+  401: "数据服务暂时不可用，请稍后再试",
+  402: "数据服务暂时不可用，请稍后再试",
+  403: "该数据暂未开放，请稍后再试",
+  404: "没有找到对应内容",
   429: "请求过于频繁，请稍后再试",
-  500: "数据服务返回异常，请稍后再试",
-  502: "数据服务暂时不可用，请检查网络或稍后再试",
+  500: "数据服务暂时不可用，请稍后再试",
+  502: "数据服务暂时不可用，请稍后再试",
+  503: "数据服务暂时不可用，请稍后再试",
 };
+const GENERIC_ERROR = "数据服务暂时不可用，请稍后再试";
 
 async function api(route, params = {}) {
   const qs = new URLSearchParams();
@@ -181,27 +177,25 @@ async function api(route, params = {}) {
   try {
     resp = await fetch(url, { headers: { Accept: "application/json" } });
   } catch (e) {
-    throw new Error("无法连接本地服务，请确认 app.py 仍在运行");
-  }
-  const cost = Number(resp.headers.get("X-Cost") || 0);
-  const balance = resp.headers.get("X-Balance") || "";
-  if (cost || balance) {
-    state.cost += cost || 0;
-    if (balance) state.balance = balance;
-    paintCost();
+    throw new Error(GENERIC_ERROR);
   }
   let payload = null;
   try {
     payload = await resp.json();
   } catch (e) {
-    throw new Error(MESSAGES[resp.status] || `请求失败（${resp.status}）`);
+    const err = new Error(MESSAGES[resp.status] || GENERIC_ERROR);
+    err.status = resp.status;
+    throw err;
   }
   if (!resp.ok || (payload && payload.code && payload.code >= 400)) {
     state.stale = "";
     state.errEpoch = true;
     paintStale();
     const status = payload && payload.code ? payload.code : resp.status;
-    throw new Error(MESSAGES[status] || (payload && payload.message) || `请求失败（${status}）`);
+    /* 上游给的原始 message 一律不往页面透传，只走本地白名单文案 */
+    const err = new Error(MESSAGES[status] || GENERIC_ERROR);
+    err.status = status;
+    throw err;
   }
   const staleAt = resp.headers.get("X-Stale") === "1" ? (payload.snapshot_at || "") : "";
   /* 同一轮渲染里已经出现过失败时，改用整页错误提示，不再挂「最近数据」提示条 */
@@ -224,20 +218,13 @@ function paintStale() {
   bar.textContent = `数据服务暂时不可用，当前展示最近一次成功取到的数据（${state.stale}）`;
 }
 
-function paintCost() {
-  const el = $("#cost-line");
-  if (!el) return;
-  const parts = [];
-  if (state.cost) parts.push(`本次消耗 <b>${fmtInt(state.cost)}</b> 点`);
-  if (state.balance !== "") parts.push(`余额 <b>${fmtInt(state.balance)}</b> 点`);
-  el.innerHTML = parts.join(" · ") || "";
-}
+function paintCost() {}
 
 /* ---------------- 渲染：外壳 ---------------- */
 function renderNav() {
   const nav = $("#nav");
   nav.innerHTML = NAV.map((group) => `
-    <div class="nav-group">${esc(group.group)}</div>
+    ${group.group ? `<div class="nav-group">${esc(group.group)}</div>` : ""}
     ${group.items.map((item) => `
       <button class="nav-item${item.id === state.view ? " active" : ""}" data-view="${item.id}">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -259,9 +246,32 @@ function setTitle(text) {
 }
 
 /* ---------------- 站点信息与公告 ---------------- */
+let MARK_FALLBACK = "";
+
+function applyLogo(url) {
+  const mark = $("#brand-mark");
+  if (mark) {
+    const img = mark.querySelector("img");
+    if (url) {
+      mark.classList.add("has-img");
+      if (img) img.src = url;
+      else mark.innerHTML = `<img src="${esc(url)}" alt="${esc(SITE.name || "")}">`;
+    } else if (img) {
+      mark.classList.remove("has-img");
+      mark.innerHTML = MARK_FALLBACK;
+    }
+  }
+  const icon = document.querySelector('link[rel="icon"]');
+  if (icon && url) {
+    icon.setAttribute("href", url);
+    icon.removeAttribute("type");
+  }
+}
+
 function applySite() {
   const nameEl = $("#brand-name");
   if (nameEl) nameEl.textContent = SITE.name || "三角洲数据";
+  applyLogo(SITE.logo || "");
   const subEl = $("#brand-sub");
   if (subEl) {
     subEl.textContent = SITE.subtitle || "";
@@ -274,9 +284,17 @@ function applySite() {
   const footLink = $("#foot-link");
   if (footLink) {
     footLink.textContent = SITE.footer_url_text || SITE.footer_url || "";
-    footLink.href = SITE.footer_url || "#";
-    if (!SITE.footer_url) footLink.removeAttribute("href");
+    if (SITE.footer_url) {
+      footLink.href = SITE.footer_url;
+      footLink.hidden = false;
+    } else {
+      footLink.removeAttribute("href");
+      footLink.hidden = true;
+    }
   }
+
+  const footWrap = document.querySelector(".side-foot");
+  if (footWrap) footWrap.hidden = !(SITE.footer_text || SITE.footer_url);
 
   const desc = document.querySelector('meta[name="description"]');
   if (desc && SITE.description) desc.setAttribute("content", SITE.description);
@@ -1135,6 +1153,19 @@ function rcPlatformName(platform) {
   return platform === "wx" ? "微信" : "QQ";
 }
 
+function rcRenderDisabled(root, reason) {
+  rcStop();
+  rcToken = "";
+  rcExpire = 0;
+  const text = reason || "本站没有启用扫码通道，暂时无法读取战绩。";
+  root.innerHTML = `
+    <div class="card" style="padding:22px">
+      <div class="rc-auth-title">战绩查询暂未开放</div>
+      <div class="rc-note" style="margin-top:10px">${esc(text)}</div>
+      <div class="rc-note" style="margin-top:6px">交易行、弹药行情、战备值、特勤处制造四个板块不受影响。</div>
+    </div>`;
+}
+
 function rcRenderAuth(root) {
   rcStop();
   rcToken = "";
@@ -1235,12 +1266,22 @@ async function rcPollOnce() {
       rcExpired("二维码已失效");
     }
   } catch (err) {
-    if (/凭证|失效|过期|不存在|重新扫码/.test(err.message || "")) rcExpired(err.message);
+    if (err.status === 401 || err.status === 400) rcExpired("二维码已失效，请重新扫码");
   }
 }
 
-function viewRecord(root) {
+async function viewRecord(root) {
   setTitle(TITLES.record);
+  let flag = null;
+  try {
+    flag = (await api("record/enabled")).data || {};
+  } catch (err) {
+    flag = null;
+  }
+  if (flag && flag.enabled === false) {
+    rcRenderDisabled(root, flag.reason);
+    return;
+  }
   const auth = rcAuth();
   if (!auth || !auth.token) {
     rcRenderAuth(root);
@@ -1266,7 +1307,9 @@ async function rcLoad() {
   let record = null;
   let operators = null;
   let failure = "";
+  let expired = false;
   const soft = (promise, label) => promise.catch((err) => {
+    if (err.status === 401) expired = true;
     if (!failure) failure = err.message || `${label}读取失败`;
     return null;
   });
@@ -1278,6 +1321,14 @@ async function rcLoad() {
   ]);
 
   if (!role && !report) {
+    /* 会话作废（服务重启、超过两小时）：清掉本地会话号，直接回到扫码卡片 */
+    if (expired) {
+      rcSaveAuth(null);
+      rcRenderAuth($("#view"));
+      const status = $("#rc-status");
+      if (status) status.textContent = "登录状态已失效，请重新扫码";
+      return;
+    }
     body.innerHTML = `
       <div class="card">
         <div class="empty">没有读到战绩：${esc(rcFriendly(failure))}</div>
@@ -1305,7 +1356,9 @@ async function rcLoad() {
   opList.forEach((op) => { if (op && op.id != null && op.name) opMap[op.id] = op.name; });
 
   const name = rd.name || "未知玩家";
-  const gid = rd.game_open_id || rp.openid || "—";
+  /* 游戏 ID 只展示脱敏形态，账号唯一标识不落页面 */
+  const gidRaw = String(rd.game_open_id || rp.openid || "");
+  const gid = gidRaw.length > 8 ? `${gidRaw.slice(0, 4)}****${gidRaw.slice(-4)}` : (gidRaw ? "****" : "—");
   const avatar = safeUrl(rd.icon || rp.icon || "");
   const level = rd.level || "";
   const score = Number(stats.rankpoint || 0);
@@ -1418,64 +1471,6 @@ async function rcLoad() {
   });
 }
 
-/* ---------------- 视图：关于 ---------------- */
-function viewAbout(root) {
-  setTitle(TITLES.about);
-  root.innerHTML = `
-    <div class="card prose">
-      <h2>这是什么</h2>
-      <p>一个可以直接跑起来的三角洲行动数据展示平台示例：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益，
-        数据来自 <a href="https://api.yunmaku.com" target="_blank" rel="noopener" style="color:var(--primary)">云码库 API</a>。
-        本项目以 MIT 协议开源，可自由改造为自己的数据站。</p>
-
-      <h3>用到的接口</h3>
-      <div class="table-wrap" style="margin-top:8px">
-        <table class="table">
-          <thead><tr><th>路径</th><th>说明</th><th class="right">点数</th></tr></thead>
-          <tbody>
-            <tr><td class="mono">/v1/trade</td><td class="muted">交易行全部在售物品的实时价格（分页、关键词、分类、排序）</td><td class="num">1</td></tr>
-            <tr><td class="mono">/v1/ammo</td><td class="muted">各类弹药实时价格与四档弹药指数走势</td><td class="num">1</td></tr>
-            <tr><td class="mono">/v1/trade/preparedness</td><td class="muted">物品战备值差额（市场价 / 系统价 / 差额）</td><td class="num">2</td></tr>
-            <tr><td class="mono">/v1/crafting</td><td class="muted">特勤处制造配方、材料清单与预估利润（制造台、等级、关键词、利润区间、排序）</td><td class="num">1</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <h3>战绩查询</h3>
-      <p>战绩属于账号隐私数据，必须由本人扫码授权后才能读取，因此它单独占一组 <code>/api/record/*</code> 路由。
-        QQ 区与微信区各扫各码：扫码确认后由后端把一次性票据换成访问凭证，再直连游戏官方数据接口取数，
-        不需要任何密钥，也不经过第三方服务。
-        凭证只保存在服务端内存、两小时自动失效；浏览器只留一个本项目的会话号，点「退出授权」即删除。</p>
-
-      <h3>本地运行</h3>
-      <pre><code># 1. 放好密钥（二选一）
-cp config.example.json config.json   # 然后填入 api_key
-export YUNMAKU_API_KEY=你的密钥       # 或者用环境变量
-
-# 2. 启动（零第三方依赖，Python 3.9+）
-python app.py
-
-# 3. 打开 http://127.0.0.1:8000</code></pre>
-      <p style="margin-top:8px">没有密钥也能跑：<code>python app.py --mock</code> 会用仓库内置的样例数据离线演示界面。</p>
-
-      <h3>接入自己的站点</h3>
-      <ul>
-        <li>密钥只在 <code>app.py</code> 里使用，浏览器永远拿不到；页面通过同源 <code>/api/*</code> 取数，因此不需要开跨域。</li>
-        <li>默认对同一查询缓存 60 秒（<code>cache_ttl</code>），翻页、切分类都不会重复扣点。</li>
-        <li>接口路径写死在 <code>ROUTES</code>，代理不会变成任意请求转发器。</li>
-        <li>上线时建议用 <code>--host 0.0.0.0</code> 配合 Nginx 反代，并把 <code>config.json</code> 排除在版本库外（已在 <code>.gitignore</code>）。</li>
-      </ul>
-
-      <h3>点数与错误提示</h3>
-      <p>每次请求成功会按接口计费，页面右上角实时显示本次消耗与余额。余额不足返回 402、密钥无效返回 401、
-        接口未在计费规则里登记返回 403，页面会直接给出对应说明。</p>
-
-      <h3>免责声明</h3>
-      <p>本项目为第三方开发者工具，与《三角洲行动》官方无任何关联；游戏名称、图标与素材版权归原权利人所有。
-        数据仅供参考，交易决策请自行判断。</p>
-    </div>`;
-}
-
 /* ---------------- 路由 ---------------- */
 const VIEWS = {
   market: viewMarket,
@@ -1484,7 +1479,6 @@ const VIEWS = {
   preparedness: viewPreparedness,
   crafting: viewCrafting,
   record: viewRecord,
-  about: viewAbout,
 };
 
 async function route() {
@@ -1547,6 +1541,8 @@ function boot() {
   else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
     document.documentElement.dataset.theme = "dark";
   }
+  const mark = $("#brand-mark");
+  MARK_FALLBACK = mark ? mark.innerHTML : "";
   renderNav();
   bindShell();
   applySite();

@@ -6,15 +6,16 @@
     site: {},
     announcements: [],
     api: {},
-    user: "admin"
+    user: "admin",
+    passwordDefault: false
   };
   var panel = "site";
 
   var PANELS = [
-    { key: "site", label: "站点信息", icon: "M4 6h16M4 12h10M4 18h7" },
-    { key: "ann", label: "公告", icon: "M5 4h9l5 5v11H5zM14 4v5h5" },
-    { key: "api", label: "接口与密钥", icon: "M4 9h16M4 15h16M9 4v16" },
-    { key: "security", label: "安全", icon: "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" }
+    { key: "site", label: "站点信息", group: "站点", icon: "M4 6h16M4 12h10M4 18h7" },
+    { key: "ann", label: "公告", group: "站点", icon: "M5 4h9l5 5v11H5zM14 4v5h5" },
+    { key: "api", label: "接口与密钥", group: "系统", icon: "M4 9h16M4 15h16M9 4v16" },
+    { key: "security", label: "安全", group: "系统", icon: "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" }
   ];
 
   var SITE_FIELDS = [
@@ -112,12 +113,42 @@
     $("app-view").hidden = false;
   }
 
+  var MARK_FALLBACK = {};
+
+  function applyMark(id, url) {
+    var el = $(id);
+    if (!el) return;
+    if (!(id in MARK_FALLBACK)) MARK_FALLBACK[id] = el.innerHTML;
+    var img = el.querySelector("img");
+    if (url) {
+      el.classList.add("has-img");
+      if (img) img.src = url;
+      else el.innerHTML = '<img src="' + esc(url) + '" alt="">';
+    } else if (img) {
+      el.classList.remove("has-img");
+      el.innerHTML = MARK_FALLBACK[id];
+    }
+  }
+
   function applySiteChrome() {
     var name = state.site.name || "三角洲数据";
     var title = state.site.title || name;
     $("side-name").textContent = name;
     $("login-title").textContent = name;
     document.title = "后台管理 · " + title;
+    applyMark("side-mark", state.site.logo || "");
+    applyMark("login-mark", state.site.logo || "");
+    var icon = document.querySelector('link[rel="icon"]');
+    if (icon && state.site.logo) {
+      icon.setAttribute("href", state.site.logo);
+      icon.removeAttribute("type");
+    }
+  }
+
+  function applyPasswordNote() {
+    var note = $("pwd-note");
+    if (!note) return;
+    note.hidden = !state.passwordDefault;
   }
 
   /* ---------------------------------------------------------------- 登录 */
@@ -165,13 +196,30 @@
       toast("已重新读取");
     });
     $("menu-btn").addEventListener("click", function () {
-      $("side").classList.toggle("open");
+      var opened = $("side").classList.toggle("open");
+      $("side-scrim").hidden = !opened;
+      $("side-scrim").classList.toggle("show", opened);
     });
+    $("side-scrim").addEventListener("click", function () {
+      $("side").classList.remove("open");
+      $("side-scrim").hidden = true;
+      $("side-scrim").classList.remove("show");
+    });
+    var pwdBtn = $("pwd-note-btn");
+    if (pwdBtn) {
+      pwdBtn.addEventListener("click", function () {
+        panel = "security";
+        document.querySelector('.nav-item[data-panel="security"]')?.classList.add("active");
+        render();
+      });
+    }
     $("side-nav").addEventListener("click", function (ev) {
       var nav = ev.target.closest(".nav-item");
       if (nav && nav.dataset.panel) {
         panel = nav.dataset.panel;
         $("side").classList.remove("open");
+        $("side-scrim").hidden = true;
+        $("side-scrim").classList.remove("show");
         render();
       }
     });
@@ -186,8 +234,10 @@
       state.announcements = data.announcements || [];
       state.api = data.api || {};
       state.user = data.user || "admin";
+      state.passwordDefault = !!data.password_default;
       showApp();
       applySiteChrome();
+      applyPasswordNote();
       render();
     }).catch(function (err) {
       toast(err.message, true);
@@ -197,12 +247,19 @@
   /* ---------------------------------------------------------------- 渲染 */
   function render() {
     var nav = $("side-nav");
-    nav.innerHTML = PANELS.map(function (item) {
-      return '<button type="button" class="nav-item' + (panel === item.key ? " active" : "") +
+    var html = "";
+    var group = "";
+    PANELS.forEach(function (item) {
+      if (item.group !== group) {
+        group = item.group;
+        html += '<div class="nav-group">' + group + "</div>";
+      }
+      html += '<button type="button" class="nav-item' + (panel === item.key ? " active" : "") +
         '" data-panel="' + item.key + '">' +
-        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="' + item.icon + '"/></svg>' +
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + item.icon + '"/></svg>' +
         "<span>" + item.label + "</span></button>";
-    }).join("");
+    });
+    nav.innerHTML = html;
 
     var current = PANELS.filter(function (item) {
       return item.key === panel;
@@ -218,6 +275,11 @@
     bindPanel();
   }
 
+  function logoPreview(url) {
+    if (url) return '<img src="' + esc(url) + '" alt="">';
+    return '<svg viewBox="0 0 64 64" width="30" height="30" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"><path d="M32 14 53 49H11z"/><path d="M26 39h12"/></svg>';
+  }
+
   function viewSite() {
     var rows = SITE_FIELDS.map(function (field) {
       var wide = field.key === "description";
@@ -231,7 +293,27 @@
         hint + "</label>";
     }).join("");
 
-    return '<div class="card">' +
+    var logo = state.site.logo || "";
+    var logoCard = '<div class="card">' +
+      '<div class="card-head">品牌 Logo<div class="spacer"></div>' +
+      (logo ? '<span class="tag good">已设置</span>' : '<span class="tag">默认图标</span>') + "</div>" +
+      '<div class="card-body">' +
+      '<div class="logo-row">' +
+      '<div class="logo-prev" id="logo-prev">' + logoPreview(logo) + "</div>" +
+      '<div class="logo-fields">' +
+      '<label class="field"><span>Logo 地址</span>' +
+      '<input id="site-logo" value="' + esc(logo) + '" placeholder="留空使用默认图标，也可填 https:// 图片地址" maxlength="200">' +
+      '<span class="hint">侧栏、登录页与浏览器标签都会同步更换，建议正方形图片</span></label>' +
+      '<div class="logo-actions">' +
+      '<button class="btn sm" type="button" id="logo-pick">上传图片</button>' +
+      '<button class="btn sm ghost" type="button" id="logo-clear">恢复默认图标</button>' +
+      '<button class="btn sm primary" type="button" id="logo-save">保存 Logo</button>' +
+      '<input type="file" id="logo-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>' +
+      "</div>" +
+      '<span class="hint">支持 PNG / JPG / WEBP / GIF，单张 512KB 以内</span>' +
+      "</div></div></div></div>";
+
+    return logoCard + '<div class="card">' +
       '<div class="card-head">站点信息</div>' +
       '<div class="card-body">' + rows + "</div>" +
       '<div class="card-foot">' +
@@ -280,11 +362,19 @@
   function viewApi() {
     var api = state.api;
     var source = api.mock
-      ? '<span class="tag warn">演示数据</span>'
+      ? '<span class="tag mute">演示数据</span>'
       : '<span class="tag good">实时数据</span>';
     var keyTag = api.has_key
       ? '<span class="tag">已配置 ' + esc(api.key_hint) + "</span>"
       : '<span class="tag warn">未配置密钥</span>';
+    var sameOrigin = api.guard_same_origin !== false;
+    var trustProxy = api.trust_proxy === true;
+    var rateLimit = api.rate_limit || 60;
+    var rateWindow = api.rate_window || 60;
+    var deepLimit = api.deep_limit === 0 ? 0 : (api.deep_limit || 600);
+    var guardTag = sameOrigin
+      ? '<span class="tag good">来源校验开</span>'
+      : '<span class="tag warn">只做限速</span>';
 
     return '<div class="card">' +
       '<div class="card-head">当前状态' + '<div class="spacer"></div>' + source + keyTag + "</div>" +
@@ -298,12 +388,34 @@
       '<label class="field"><span>接口密钥</span>' +
       '<input id="api-key" type="password" autocomplete="new-password" placeholder="' +
       (api.has_key ? "留空表示不修改" : "填入密钥后切换为实时数据") + '">' +
-      '<span class="hint">保存后写入 config.json，只回显前后几位</span></label>' +
+      '<span class="hint">只保存在服务端本地，回显时只显示前后几位</span></label>' +
       '<label class="switch"><input type="checkbox" id="api-clearkey">清空已保存的密钥</label>' +
       "</div>" +
       '<div class="card-foot">' +
       '<button class="btn primary" type="button" id="api-save">保存接口配置</button>' +
       '<button class="btn" type="button" id="api-cache">清空数据缓存</button>' +
+      "</div></div>" +
+      '<div class="card">' +
+      '<div class="card-head">访问节流' + '<div class="spacer"></div>' + guardTag + "</div>" +
+      '<div class="card-body">' +
+      '<label class="switch switch-block"><input type="checkbox" id="api-sameorigin"' +
+      (sameOrigin ? " checked" : "") + ">校验请求来源</label>" +
+      '<span class="hint guard-hint">只放行本站页面发起的请求，脚本直连、伪造来源一律拒绝</span>' +
+      '<label class="switch switch-block"><input type="checkbox" id="api-trustproxy"' +
+      (trustProxy ? " checked" : "") + ">信任反向代理的真实 IP</label>" +
+      '<span class="hint guard-hint">站点在 nginx 之类的代理后面时打开，否则所有访客会被算成同一个 IP</span>' +
+      '<label class="field"><span>窗口内请求上限</span>' +
+      '<input id="api-ratelimit" type="number" min="1" max="100000" value="' + esc(rateLimit) + '">' +
+      '<span class="hint">同一个 IP 在窗口内允许的请求数，超出返回 429 并短暂冷却</span></label>' +
+      '<label class="field"><span>限速窗口（秒）</span>' +
+      '<input id="api-ratewindow" type="number" min="1" max="3600" value="' + esc(rateWindow) + '">' +
+      '<span class="hint">滑动窗口长度，默认 60 秒</span></label>' +
+      '<label class="field"><span>分页上限（条）</span>' +
+      '<input id="api-deeplimit" type="number" min="0" max="1000000" value="' + esc(deepLimit) + '">' +
+      '<span class="hint">页码 × 每页条数超过该值直接拒绝，挡住顺页翻库；0 表示不限制</span></label>' +
+      "</div>" +
+      '<div class="card-foot">' +
+      '<button class="btn primary" type="button" id="api-guard-save">保存节流设置</button>' +
       "</div></div>";
   }
 
@@ -367,24 +479,76 @@
     var box = $("panels");
 
     if (panel === "site") {
-      $("site-save").addEventListener("click", function () {
+      var collectSite = function () {
         var site = {};
         box.querySelectorAll("[data-site]").forEach(function (el) {
           site[el.dataset.site] = el.value;
         });
-        api("/api/admin/settings", { method: "POST", body: { site: site } })
+        site.logo = ($("site-logo") && $("site-logo").value.trim()) || "";
+        return site;
+      };
+
+      var saveSite = function (extra) {
+        api("/api/admin/settings", { method: "POST", body: { site: collectSite() } })
           .then(function (res) {
             state.site = (res.data && res.data.site) || state.site;
             applySiteChrome();
             setStatus("已保存", "ok");
-            toast("站点信息已保存");
+            toast((extra || "站点信息") + "已保存");
+            if (extra === "Logo") render();
           })
           .catch(function (err) {
             setStatus("保存失败", "err");
             toast(err.message, true);
           });
+      };
+
+      $("site-save").addEventListener("click", function () {
+        saveSite("站点信息");
       });
       $("site-reload").addEventListener("click", loadAll);
+
+      $("logo-save").addEventListener("click", function () {
+        saveSite("Logo");
+      });
+      $("logo-clear").addEventListener("click", function () {
+        $("site-logo").value = "";
+        $("logo-prev").innerHTML = logoPreview("");
+        saveSite("Logo");
+      });
+      $("logo-pick").addEventListener("click", function () {
+        $("logo-file").click();
+      });
+      $("logo-file").addEventListener("change", function () {
+        var file = this.files && this.files[0];
+        if (!file) return;
+        if (file.size > 512 * 1024) {
+          toast("图片不能超过 512KB，请压缩后再传", true);
+          this.value = "";
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var dataUrl = String(reader.result || "");
+          api("/api/admin/logo", { method: "POST", body: { data: dataUrl } })
+            .then(function (res) {
+              var url = (res.data && res.data.logo) || "";
+              state.site.logo = url;
+              $("site-logo").value = url;
+              $("logo-prev").innerHTML = logoPreview(url);
+              applySiteChrome();
+              setStatus("已保存", "ok");
+              toast("Logo 已更换");
+              render();
+            })
+            .catch(function (err) {
+              setStatus("保存失败", "err");
+              toast(err.message, true);
+            });
+        };
+        reader.readAsDataURL(file);
+        this.value = "";
+      });
       return;
     }
 
@@ -429,25 +593,32 @@
     }
 
     if (panel === "api") {
-      $("api-save").addEventListener("click", function () {
+      function submitApi() {
         var body = {
           base_url: $("api-base").value.trim(),
           cache_ttl: Number($("api-ttl").value || 60),
           api_key: $("api-key").value.trim(),
-          clear_key: $("api-clearkey").checked
+          clear_key: $("api-clearkey").checked,
+          guard_same_origin: $("api-sameorigin").checked,
+          trust_proxy: $("api-trustproxy").checked,
+          rate_limit: Number($("api-ratelimit").value || 60),
+          rate_window: Number($("api-ratewindow").value || 60),
+          deep_limit: Number($("api-deeplimit").value || 0)
         };
         api("/api/admin/api", { method: "POST", body: body })
           .then(function (res) {
             state.api = (res.data && res.data.base_url !== undefined) ? res.data : state.api;
             setStatus("已保存", "ok");
-            toast("接口配置已保存");
+            toast("配置已保存");
             render();
           })
           .catch(function (err) {
             setStatus("保存失败", "err");
             toast(err.message, true);
           });
-      });
+      }
+      $("api-save").addEventListener("click", submitApi);
+      $("api-guard-save").addEventListener("click", submitApi);
       $("api-cache").addEventListener("click", function () {
         api("/api/admin/cache", { method: "POST" })
           .then(function () {
@@ -477,6 +648,8 @@
           $("pw-old").value = "";
           $("pw-new").value = "";
           $("pw-repeat").value = "";
+          state.passwordDefault = false;
+          applyPasswordNote();
           toast("密码已修改");
         })
         .catch(function (err) {

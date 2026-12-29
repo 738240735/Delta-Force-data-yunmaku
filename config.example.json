@@ -3,5 +3,10 @@
   "api_key": "在这里填入你的云码库 API 密钥",
   "host": "127.0.0.1",
   "port": 8000,
-  "cache_ttl": 60
+  "cache_ttl": 60,
+  "guard_same_origin": true,
+  "trust_proxy": false,
+  "rate_limit": 60,
+  "rate_window": 60,
+  "deep_limit": 600
 }

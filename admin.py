@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent
 SITE_PATH = ROOT / "site.json"
 CONFIG_PATH = ROOT / "config.json"
 INIT_PATH = ROOT / "cache" / "admin-initial.txt"
+LOGO_DIR = ROOT / "web" / "assets" / "logo"
+LOGO_MAX_BYTES = 512 * 1024      # 上传的 Logo 图片体积上限
 
 SESSION_COOKIE = "tdp_admin"
 SESSION_TTL = 8 * 3600          # 会话最长 8 小时
@@ -30,15 +32,17 @@ LOGIN_WINDOW = 600              # 失败计数窗口
 LOGIN_MAX_FAILS = 6             # 窗口内允许的失败次数
 LOCK_SECONDS = 600              # 超限后锁定 10 分钟
 PBKDF2_ROUNDS = 200_000
+FALLBACK_PASSWORD = "123456"     # 首次部署的默认后台密码，登录后应立即改掉
 
 DEFAULT_SITE = {
     "name": "三角洲数据",
-    "subtitle": "云码库 API 开放数据",
+    "subtitle": "",
+    "logo": "",
     "title": "三角洲数据展示平台",
-    "description": "基于云码库 API 的三角洲行动数据展示平台：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益。",
-    "footer_text": "数据来自云码库 API",
-    "footer_url": "https://api.yunmaku.com",
-    "footer_url_text": "api.yunmaku.com",
+    "description": "三角洲行动数据看板：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益。",
+    "footer_text": "",
+    "footer_url": "",
+    "footer_url_text": "",
 }
 
 LEVELS = {"info", "warn", "success"}
@@ -138,10 +142,10 @@ def verify_password(password: str, stored: str | None) -> bool:
 
 
 def bootstrap() -> dict:
-    """启动时调用：没有管理员密码就生成一个，并提示去哪里看。"""
+    """启动时调用：没有管理员密码就写入默认密码，并提示去哪里看。"""
     state = load()
     if not state["password"]:
-        pw = os.environ.get("ADMIN_PASSWORD") or secrets.token_urlsafe(9)
+        pw = os.environ.get("ADMIN_PASSWORD") or FALLBACK_PASSWORD
         state["password"] = hash_password(pw)
         save(state)
         INIT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +158,7 @@ def bootstrap() -> dict:
         except OSError:
             pass
         print("=" * 62)
-        print("  已生成后台管理账号")
+        print("  已初始化后台管理账号")
         print(f"  账号：{state['user']}")
         print(f"  初始密码：{pw}")
         print(f"  也写在 {INIT_PATH}")
@@ -277,8 +281,14 @@ def admin_payload(config: dict) -> dict:
             "has_key": bool(config.get("api_key")),
             "key_hint": _mask_key(str(config.get("api_key") or "")),
             "mock": bool(config.get("mock")),
+            "guard_same_origin": bool(config.get("guard_same_origin", True)),
+            "trust_proxy": bool(config.get("trust_proxy", False)),
+            "rate_limit": config.get("rate_limit", 60),
+            "rate_window": config.get("rate_window", 60),
+            "deep_limit": config.get("deep_limit", 600),
         },
         "updated_at": state["updated_at"],
+        "password_default": verify_password(FALLBACK_PASSWORD, state["password"]),
     }
 
 
@@ -296,12 +306,12 @@ def _bad(handler, message: str, status: int = 400) -> None:
                   "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
 
-def _body(handler) -> dict:
+def _body(handler, limit: int = 64 * 1024) -> dict:
     try:
         length = int(handler.headers.get("Content-Length") or 0)
     except ValueError:
         return {}
-    if length <= 0 or length > 64 * 1024:
+    if length <= 0 or length > limit:
         return {}
     try:
         raw = handler.rfile.read(length)
@@ -325,22 +335,44 @@ def _same_origin(handler) -> bool:
 
 # ---------------------------------------------------------------- 校验
 URL_RE = re.compile(r"^https?://[\w.\-:]+(/[\w./\-]*)?$")
+LOCAL_PATH_RE = re.compile(r"^/[\w./\-]+$")
 
 
-def _clean_site(raw: dict) -> dict:
+def _clean_logo(value: str) -> str:
+    """Logo 可以是外链，也可以是站内路径（/assets/logo/xxx.png）；空表示用默认图标。"""
+    value = value.strip()
+    if not value:
+        return ""
+    if len(value) > 200:
+        raise ValueError("Logo 地址过长")
+    if ".." in value:
+        raise ValueError("Logo 地址不能包含 ..")
+    if value.startswith("/"):
+        if not LOCAL_PATH_RE.match(value):
+            raise ValueError("站内 Logo 路径不合法")
+        return value
+    if not URL_RE.match(value):
+        raise ValueError("Logo 必须是 http(s) 地址或站内路径")
+    return value
+
+
+def _clean_site(raw: dict, base: dict | None = None) -> dict:
+    """未提交的字段保留旧值，避免只改一项时把其它字段冲回默认。"""
+    base = base or DEFAULT_SITE
     site = {}
     for key, default in DEFAULT_SITE.items():
         value = raw.get(key)
         if value is None:
-            site[key] = default
+            site[key] = str(base.get(key) or default)
             continue
         value = str(value).strip()
-        limit = 300 if key == "description" else 60
+        limit = 300 if key == "description" else (200 if key == "logo" else 60)
         site[key] = value[:limit]
     if not site["name"]:
         site["name"] = DEFAULT_SITE["name"]
     if site["footer_url"] and not URL_RE.match(site["footer_url"]):
         raise ValueError("页脚链接必须是 http(s) 地址")
+    site["logo"] = _clean_logo(str(raw.get("logo") or ""))
     return site
 
 
@@ -396,6 +428,10 @@ def handle(handler, method: str, path: str, config: dict) -> bool:
             _save_api(handler, config)
             return True
 
+        if action == "logo" and method == "POST":
+            _save_logo(handler)
+            return True
+
         if action == "announcements" and method == "POST":
             _save_ann(handler)
             return True
@@ -443,7 +479,7 @@ def _save_site(handler) -> None:
     data = _body(handler)
     state = load()
     try:
-        state["site"] = _clean_site(data.get("site") or {})
+        state["site"] = _clean_site(data.get("site") or {}, state["site"])
     except ValueError as exc:
         _bad(handler, str(exc))
         return
@@ -482,6 +518,36 @@ def _save_api(handler, config: dict) -> None:
     stored["cache_ttl"] = ttl
     config["cache_ttl"] = ttl
 
+    # 访问节流参数
+    guard_same_origin = bool(data.get("guard_same_origin", config.get("guard_same_origin", True)))
+    trust_proxy = bool(data.get("trust_proxy", config.get("trust_proxy", False)))
+    try:
+        rate_limit = int(data.get("rate_limit", config.get("rate_limit", 60)))
+        rate_window = int(data.get("rate_window", config.get("rate_window", 60)))
+        deep_limit = int(data.get("deep_limit", config.get("deep_limit", 600)))
+    except (TypeError, ValueError):
+        _bad(handler, "限速与分页参数需为整数")
+        return
+    if not 1 <= rate_limit <= 100000:
+        _bad(handler, "限速次数需在 1 到 100000 之间")
+        return
+    if not 1 <= rate_window <= 3600:
+        _bad(handler, "限速窗口需在 1 到 3600 秒之间")
+        return
+    if not 0 <= deep_limit <= 1000000:
+        _bad(handler, "分页上限需在 0 到 1000000 之间，0 表示不限制")
+        return
+    stored["guard_same_origin"] = guard_same_origin
+    stored["trust_proxy"] = trust_proxy
+    stored["rate_limit"] = rate_limit
+    stored["rate_window"] = rate_window
+    stored["deep_limit"] = deep_limit
+    config["guard_same_origin"] = guard_same_origin
+    config["trust_proxy"] = trust_proxy
+    config["rate_limit"] = rate_limit
+    config["rate_window"] = rate_window
+    config["deep_limit"] = deep_limit
+
     if data.get("clear_key"):
         stored["api_key"] = ""
         config["api_key"] = ""
@@ -508,6 +574,11 @@ def _save_api(handler, config: dict) -> None:
         "has_key": bool(config.get("api_key")),
         "key_hint": _mask_key(str(config.get("api_key") or "")),
         "mock": bool(config.get("mock")),
+        "guard_same_origin": bool(config.get("guard_same_origin", True)),
+        "trust_proxy": bool(config.get("trust_proxy", False)),
+        "rate_limit": config.get("rate_limit", 60),
+        "rate_window": config.get("rate_window", 60),
+        "deep_limit": config.get("deep_limit", 600),
     }})
 
 
@@ -532,6 +603,75 @@ def _save_ann(handler) -> None:
     state["announcements"] = items
     save(state)
     _json(handler, 200, {"ok": True, "data": {"announcements": items}})
+
+
+_IMG_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "png", ".png"),
+    (b"\xff\xd8\xff", "jpeg", ".jpg"),
+    (b"GIF87a", "gif", ".gif"),
+    (b"GIF89a", "gif", ".gif"),
+)
+
+
+def _sniff_image(blob: bytes) -> tuple[str, str]:
+    """按文件头判定真实格式，不信任前端声明的 MIME。"""
+    for magic, mine, ext in _IMG_MAGIC:
+        if blob.startswith(magic):
+            return mine, ext
+    if len(blob) > 12 and blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "webp", ".webp"
+    return "", ""
+
+
+def _save_logo(handler) -> None:
+    """后台直接上传 Logo 图片：接收 dataURL，落到 web/assets/logo/ 并写进 site.logo。"""
+    data = _body(handler, LOGO_MAX_BYTES * 2)
+    raw = str(data.get("data") or "")
+    if not raw:
+        _bad(handler, "没有收到图片数据")
+        return
+    if not raw.startswith("data:image/"):
+        _bad(handler, "请上传图片文件（PNG / JPG / WEBP / GIF）")
+        return
+    _, _, b64 = raw.partition(",")
+    try:
+        blob = base64.b64decode(b64, validate=False)
+    except (ValueError, TypeError):
+        _bad(handler, "图片数据解析失败")
+        return
+    if not blob:
+        _bad(handler, "图片内容为空")
+        return
+    if len(blob) > LOGO_MAX_BYTES:
+        _bad(handler, "图片不能超过 512KB，请压缩后再传")
+        return
+    _, ext = _sniff_image(blob)
+    if not ext:
+        _bad(handler, "只支持 PNG / JPG / WEBP / GIF 格式")
+        return
+
+    name = "logo-" + hashlib.sha1(blob).hexdigest()[:12] + ext
+    try:
+        LOGO_DIR.mkdir(parents=True, exist_ok=True)
+        (LOGO_DIR / name).write_bytes(blob)
+        os.chmod(LOGO_DIR / name, 0o644)
+    except OSError:
+        _bad(handler, "图片写入失败，请检查 web/assets 目录权限", 500)
+        return
+
+    # 同一时间只留一张，旧图清掉，避免越传越多占满目录
+    for old in LOGO_DIR.glob("logo-*"):
+        if old.name != name and old.is_file():
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    url = "/assets/logo/" + name
+    state = load()
+    state["site"]["logo"] = url
+    save(state)
+    _json(handler, 200, {"ok": True, "data": {"logo": url, "size": len(blob)}})
 
 
 def _change_password(handler) -> None:

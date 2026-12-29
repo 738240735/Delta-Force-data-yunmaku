@@ -1,12 +1,13 @@
 {
   "site": {
     "name": "三角洲数据",
-    "subtitle": "云码库 API 开放数据",
+    "subtitle": "",
+    "logo": "",
     "title": "三角洲数据展示平台",
-    "description": "基于云码库 API 的三角洲行动数据展示平台：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益。",
-    "footer_text": "数据来自云码库 API",
-    "footer_url": "https://api.yunmaku.com",
-    "footer_url_text": "api.yunmaku.com"
+    "description": "三角洲行动数据看板：交易行实时价格、弹药行情指数、物品战备值差额、特勤处制造配方收益。",
+    "footer_text": "",
+    "footer_url": "",
+    "footer_url_text": ""
   },
   "announcements": [
     {

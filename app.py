@@ -28,7 +28,14 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 import admin
-import wegame
+
+try:                      # 扫码通道模块不随公开仓库分发，缺失时自动降级
+    import wegame
+except ImportError:
+    wegame = None
+
+# 缺模块时把异常类型退回 RuntimeError，保证 except 子句不会因 None 报错
+RECORD_LOGIN_ERROR = wegame.LoginError if wegame is not None else RuntimeError
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "web"
@@ -56,7 +63,7 @@ MOCK_FILES = {
 # 内置通道：用户用自己的手机 QQ 扫一次码，服务端直接向官方数据接口取
 # 角色、资产与最近对局，不需要任何密钥，也不经过任何第三方服务。
 # 凭证（openid / access_token）只留在服务端内存，浏览器只拿一个随机会话号。
-RECORD_ACTIONS = {"qr", "status", "role", "report", "record", "operators"}
+RECORD_ACTIONS = {"enabled", "qr", "status", "role", "report", "record", "operators"}
 # 这几个 action 必须带登录凭证；凭证只走请求头，绝不拼进 URL（避免进日志/Referer）
 RECORD_TOKEN_ACTIONS = {"status", "role", "report", "record"}
 RECORD_QUEUES = {"sol"}
@@ -74,8 +81,17 @@ RECORD_OPERATORS_TTL = 3600
 _record_cache: dict[str, tuple[float, bytes]] = {}
 _record_lock = threading.Lock()
 _mock_polls: dict[str, int] = {}
-# 扫码会话（内置通道）：token -> QQ 登录会话，凭证只在服务端内存里
-_sessions = wegame.SessionStore()
+# 扫码会话（内置通道）：token -> QQ 登录会话，凭证只在服务端内存里；缺模块时为 None
+_sessions = wegame.SessionStore() if wegame is not None else None
+
+# ---------------------------------------------------------------- 访问节流
+# 三道闸只作用于四个行情代理：同源校验、深分页门槛、单 IP 滑动窗口限速。
+# 目标是挡住脚本批量扒数据，正常访客点页面不受影响；参数都可在后台调整。
+RATE_BLOCK_STEPS = (600, 3600)   # 同一 IP 连续触发：先冷却 10 分钟，再犯 1 小时
+RATE_MAX_IPS = 8192
+_rate_hits: dict[str, list[float]] = {}
+_rate_block: dict[str, tuple[float, int]] = {}
+_rate_lock = threading.Lock()
 
 # 图片代理：只允许抓取这些域名的图（接口返回的 icon_url 就来自这里），
 # 走同源转发可以避开第三方图床的防盗链与直连不稳定。
@@ -90,6 +106,10 @@ MIME = {
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
@@ -192,6 +212,12 @@ def load_config(args: argparse.Namespace) -> dict:
         "cache_ttl": DEFAULT_CACHE_TTL,
         "port": DEFAULT_PORT,
         "host": "127.0.0.1",
+        # 访问节流（后台「接口与密钥」面板可改）
+        "guard_same_origin": True,
+        "trust_proxy": False,
+        "rate_limit": 60,
+        "rate_window": 60,
+        "deep_limit": 600,
     }
     conf_file = ROOT / "config.json"
     if conf_file.exists():
@@ -205,6 +231,15 @@ def load_config(args: argparse.Namespace) -> dict:
     cfg["port"] = int(os.environ.get("PORT") or cfg["port"])
     cfg["host"] = os.environ.get("HOST") or cfg["host"]
     cfg["cache_ttl"] = int(os.environ.get("CACHE_TTL") or cfg["cache_ttl"])
+
+    # config.json 里存的是 JSON 值，统一归一化类型，避免字符串或 None 混进来
+    cfg["guard_same_origin"] = bool(cfg.get("guard_same_origin", True))
+    cfg["trust_proxy"] = bool(cfg.get("trust_proxy", False))
+    for guard_key, fallback in (("rate_limit", 60), ("rate_window", 60), ("deep_limit", 600)):
+        try:
+            cfg[guard_key] = int(cfg.get(guard_key) or fallback)
+        except (TypeError, ValueError):
+            cfg[guard_key] = fallback
 
     if args.port:
         cfg["port"] = args.port
@@ -328,12 +363,16 @@ def upstream_response(route: str, query: str, cfg: dict) -> tuple[bytes, dict]:
             "balance": exc.headers.get("X-Billing-Balance", ""),
             "status": str(exc.code),
         }
-        if not body:
-            body = json.dumps({"code": exc.code, "message": "上游返回空响应", "data": None},
+        if body:
+            # 上游出错时的原文可能带内部地址、堆栈或密钥字样，统一清洗后再转发
+            body = scrub_upstream(body)
+        else:
+            body = json.dumps({"code": exc.code, "message": "数据服务暂时不可用", "data": None},
                               ensure_ascii=False).encode("utf-8")
         return body, meta
     except URLError as exc:
-        body = json.dumps({"code": 502, "message": f"连接数据服务失败：{exc.reason}", "data": None},
+        print(f"[warn] 数据服务连接失败：{exc.reason}")
+        body = json.dumps({"code": 502, "message": "数据服务暂时不可用", "data": None},
                           ensure_ascii=False).encode("utf-8")
         return body, {"status": "502"}
 
@@ -373,23 +412,26 @@ def fetch(route: str, query: str, cfg: dict) -> tuple[bytes, dict, bool]:
     return body, meta, False
 
 
-# ---------------------------------------------------------------- 战绩查询
+# ---------------------------------------------------------------- 对外文案清洗
 def json_bytes(code: int, message: str) -> bytes:
     return json.dumps({"code": code, "message": message, "data": None},
                       ensure_ascii=False).encode("utf-8")
 
 
+UPSTREAM_ERROR = "数据服务暂时不可用，请稍后重试"
+
+
 def scrub_upstream(body: bytes) -> bytes:
-    """上游把内部地址、堆栈带进 message 时统一换成一句对外文案，不在页面暴露服务细节。"""
+    """上游出错时的响应体统一清洗：内部地址、堆栈、密钥字样一律换成一句对外文案。"""
     try:
         payload = json.loads(body.decode("utf-8", "replace"))
     except ValueError:
-        return json_bytes(502, "战绩服务暂时不可用，请稍后重试")
+        return json_bytes(502, UPSTREAM_ERROR)
     if not isinstance(payload, dict):
-        return json_bytes(502, "战绩服务暂时不可用，请稍后重试")
+        return json_bytes(502, UPSTREAM_ERROR)
     raw = str(payload.get("message") or payload.get("msg") or "")
     if re.search(r"https?://|Traceback|File \"|X-Framework-Token|X-API-Key", raw, re.I):
-        payload["message"] = "战绩服务暂时不可用，请稍后重试"
+        payload["message"] = UPSTREAM_ERROR
         if "msg" in payload:
             payload["msg"] = payload["message"]
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -471,6 +513,9 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
     随机会话号；退出授权后再用这个会话号就查不到任何东西。
     """
     try:
+        if wegame is None:
+            return json_bytes(501, "战绩查询需要私有部署的扫码通道（公开仓库不含 wegame.py）"), {"status": "501"}
+
         if action == "qr":
             platform = "wx" if (params.get("platform") or "").lower() in ("wx", "wechat", "weixin") else "qq"
             token, session = _sessions.create(platform)
@@ -508,7 +553,7 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
                                "sIdeToken": "QIRBwm", "seasonid": "0"},
                               session.openid, session.access_token, session.acctype)
             payload = wegame.build_role(info)
-            payload["data"]["data"]["payload"]["openid"] = session.openid
+            # 账号唯一标识不往浏览器送，页面只展示脱敏后的游戏 ID
             return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
 
         if action == "report":
@@ -526,7 +571,7 @@ def record_official(action: str, params: dict, cfg: dict) -> tuple[bytes, dict]:
             return (json.dumps(payload, ensure_ascii=False).encode("utf-8"), {})
 
         return json_bytes(404, "接口不存在"), {"status": "404"}
-    except wegame.LoginError as exc:
+    except RECORD_LOGIN_ERROR as exc:
         return json_bytes(502, str(exc)), {"status": "502"}
     except (URLError, OSError) as exc:
         print(f"[warn] 战绩官方接口连接失败：{exc}")
@@ -647,10 +692,101 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json_error(self, status: int, message: str) -> None:
+    def _json_error(self, status: int, message: str, extra: dict | None = None) -> None:
         body = json.dumps({"code": status, "message": message, "data": None},
                           ensure_ascii=False).encode("utf-8")
-        self._send(status, body, "application/json; charset=utf-8")
+        self._send(status, body, "application/json; charset=utf-8", extra)
+
+    # -- 访问节流：同源校验 / 深分页门槛 / 单 IP 滑动窗口限速 --
+    def _client_ip(self) -> str:
+        if self.config.get("trust_proxy"):
+            first = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if first:
+                return first
+        return (self.client_address[0] if self.client_address else "") or "-"
+
+    def _same_origin(self) -> bool:
+        """只认同站页面发起的请求；本机调试（Host 是本机地址）直接放行。"""
+        host = (self.headers.get("Host") or "").lower()
+        hostname = host.split(":")[0]
+        if hostname in ("127.0.0.1", "localhost", "::1", "[::1]"):
+            return True
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if site:
+            return site in ("same-origin", "same-site")
+        ref = (self.headers.get("Referer") or self.headers.get("Origin") or "").strip()
+        if not ref:
+            return False
+        try:
+            ref_host = urlparse(ref).netloc.lower()
+        except ValueError:
+            return False
+        return bool(ref_host) and ref_host.split(":")[0] == hostname
+
+    def _deep_ok(self, query: str) -> bool:
+        """page × page_size 超过上限就拒绝，堵住顺着分页把整库搬走。"""
+        try:
+            deep_limit = int(self.config.get("deep_limit") or 0)
+        except (TypeError, ValueError):
+            deep_limit = 0
+        if deep_limit <= 0:
+            return True
+        q = parse_qs(query)
+        try:
+            page = int((q.get("page") or ["1"])[0])
+            size = int((q.get("page_size") or q.get("size") or ["50"])[0])
+        except ValueError:
+            return True         # 参数格式交给上游校验
+        if page < 1 or size < 1:
+            return True
+        return page * size <= deep_limit
+
+    def _rate_check(self) -> tuple[bool, int]:
+        now = time.time()
+        try:
+            limit = max(1, int(self.config.get("rate_limit") or 60))
+            window = max(1, int(self.config.get("rate_window") or 60))
+        except (TypeError, ValueError):
+            limit, window = 60, 60
+        ip = self._client_ip()
+        with _rate_lock:
+            until, strikes = _rate_block.get(ip, (0.0, 0))
+            if until > now:
+                return False, int(until - now)
+            if until:
+                _rate_block.pop(ip, None)
+            hits = _rate_hits.setdefault(ip, [])
+            hits[:] = [t for t in hits if now - t < window]
+            if len(hits) >= limit:
+                strikes += 1
+                cool = RATE_BLOCK_STEPS[0] if strikes <= 1 else RATE_BLOCK_STEPS[1]
+                _rate_block[ip] = (now + cool, strikes)
+                _rate_hits.pop(ip, None)
+                return False, cool
+            hits.append(now)
+            if len(_rate_hits) > RATE_MAX_IPS:
+                stale = [k for k, v in _rate_hits.items() if not v or now - v[-1] > window]
+                for k in stale[:512]:
+                    _rate_hits.pop(k, None)
+            return True, 0
+
+    def _gate_api(self, path: str, query: str) -> bool:
+        """True 表示放行；被拦时已经写好响应。"""
+        if self.config.get("guard_same_origin", True) and not self._same_origin():
+            print(f"[guard] 来源不合法 {self._client_ip()} {path}")
+            self._json_error(403, "请求来源不合法")
+            return False
+        if not self._deep_ok(query):
+            print(f"[guard] 深分页 {self._client_ip()} {path}?{query}")
+            self._json_error(403, "超出公开浏览范围，请缩小查询范围")
+            return False
+        ok, wait = self._rate_check()
+        if not ok:
+            print(f"[guard] 触发限速 {self._client_ip()} 冷却 {wait}s {path}")
+            self._json_error(429, "请求过于频繁，请稍后再试",
+                             {"Retry-After": str(max(1, wait))})
+            return False
+        return True
 
     # -- 路由 --
     def do_HEAD(self) -> None:  # noqa: N802
@@ -672,12 +808,13 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path in ROUTES:
+            if not self._gate_api(path, parsed.query):
+                return
             body, meta, cached = fetch(path, parsed.query, self.config)
             status = int(meta.get("status") or 200)
             self._send(status, body, "application/json; charset=utf-8", {
                 "Cache-Control": "no-store",
-                "X-Cost": meta.get("cost", ""),
-                "X-Balance": meta.get("balance", ""),
+                # 消耗点数与账户余额只在服务端记日志，绝不放进响应头给访客看
                 "X-Cache": "hit" if cached else "miss",
                 "X-Mock": meta.get("mock", ""),
                 "X-Stale": meta.get("stale", ""),
@@ -714,6 +851,19 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         raw = parse_qs(query)
+
+        if action == "enabled":
+            if self.config.get("record_mock"):
+                data = {"enabled": False, "reason": "当前是演示模式，战绩查询未启用真实通道。"}
+            else:
+                ok = wegame is not None
+                data = {"enabled": ok,
+                        "reason": "" if ok else "本站没有启用扫码通道，暂时无法读取战绩；公开版本不含该通道模块。"}
+            self._send(200, json.dumps({"code": 0, "message": "成功", "data": data},
+                                       ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+            return
+
         if self.config.get("record_mock"):
             self._send(200, record_mock(action, raw), "application/json; charset=utf-8",
                        {"Cache-Control": "no-store", "X-Mock": "1"})
@@ -808,8 +958,12 @@ def main() -> None:
     print(f"  地址：http://{cfg['host']}:{cfg['port']}")
     print(f"  数据：{mode}　缓存 {cfg['cache_ttl']} 秒")
     print("  战绩：" + ("演示数据（--mock）" if cfg["record_mock"] else "内置通道（手机 QQ 扫码，无需密钥）"))
+    guard = ("同源校验开" if cfg["guard_same_origin"] else "同源校验关") + \
+            f"　限速 {cfg['rate_limit']}/{cfg['rate_window']}s" + \
+            ("　不限分页" if cfg["deep_limit"] <= 0 else f"　分页上限 {cfg['deep_limit']} 条")
+    print("  节流：" + guard)
     if cfg["mock"]:
-        print("  提示：把密钥写进 config.json 或环境变量 YUNMAKU_API_KEY 即可切换实时数据")
+        print("  提示：在后台 http://127.0.0.1:%d/admin 填写接口密钥即可切换实时数据" % cfg["port"])
     elif _snap:
         print(f"  兜底：已加载 {len(_snap)} 份快照，接口不可用时展示最近一次成功数据")
     try:
