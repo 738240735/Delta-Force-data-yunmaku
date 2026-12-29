@@ -53,6 +53,8 @@ const state = {
   cost: 0,
   balance: "",
   loading: false,
+  stale: "",
+  errEpoch: false,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -163,11 +165,31 @@ async function api(route, params = {}) {
     throw new Error(MESSAGES[resp.status] || `请求失败（${resp.status}）`);
   }
   if (!resp.ok || (payload && payload.code && payload.code >= 400)) {
+    state.stale = "";
+    state.errEpoch = true;
+    paintStale();
     const status = payload && payload.code ? payload.code : resp.status;
     throw new Error(MESSAGES[status] || (payload && payload.message) || `请求失败（${status}）`);
   }
+  const staleAt = resp.headers.get("X-Stale") === "1" ? (payload.snapshot_at || "") : "";
+  /* 同一轮渲染里已经出现过失败时，改用整页错误提示，不再挂「最近数据」提示条 */
+  state.stale = state.errEpoch ? "" : staleAt;
+  paintStale();
   return { data: payload.data || {}, meta: payload, cached: resp.headers.get("X-Cache") === "hit",
-    mock: resp.headers.get("X-Mock") === "1" };
+    mock: resp.headers.get("X-Mock") === "1", stale: staleAt };
+}
+
+/* 接口不可用、后端用最近一次成功数据兜底时，在内容上方固定提示，避免被当成实时价 */
+function paintStale() {
+  const bar = $("#stale-bar");
+  if (!bar) return;
+  if (!state.stale) {
+    bar.hidden = true;
+    bar.textContent = "";
+    return;
+  }
+  bar.hidden = false;
+  bar.textContent = `数据服务暂时不可用，当前展示最近一次成功取到的数据（${state.stale}）`;
 }
 
 function paintCost() {
@@ -1111,6 +1133,9 @@ async function route() {
   const view = VIEWS[raw] ? raw : "market";
   state.view = view;
   state.page = 1;
+  state.errEpoch = false;
+  state.stale = "";
+  paintStale();
   $$("#nav .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   const root = $("#view");
   root.innerHTML = `<div class="empty">加载中…</div>`;

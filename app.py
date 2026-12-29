@@ -95,8 +95,79 @@ MIME = {
 _cache: dict[str, tuple[float, bytes, dict]] = {}
 _cache_lock = threading.Lock()
 
+# 最近一次成功的数据：落盘保存，接口不可用时用它兜底，并带上取数时间
+SNAP_PATH = ROOT / "cache" / "snapshots.json"
+SNAP_MAX_AGE = 6 * 3600     # 超过这个时长的快照不再充当兜底
+SNAP_WRITE_GAP = 5.0        # 同一查询最短落盘间隔，避免频繁写盘
+
+_snap: dict[str, dict] = {}
+_snap_written: dict[str, float] = {}
+_snap_lock = threading.Lock()
+
 _img_cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
 _img_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- 快照
+def load_snaps() -> None:
+    try:
+        data = json.loads(SNAP_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    with _snap_lock:
+        for key, item in data.items():
+            if isinstance(item, dict) and item.get("body"):
+                _snap[key] = item
+
+
+def save_snaps() -> None:
+    try:
+        SNAP_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SNAP_PATH.with_name(SNAP_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(_snap, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(SNAP_PATH)
+    except OSError as exc:
+        print(f"[warn] 快照写盘失败：{exc}")
+
+
+def snap_put(key: str, body: bytes) -> None:
+    now = time.time()
+    if now - _snap_written.get(key, 0) < SNAP_WRITE_GAP:
+        return
+    _snap_written[key] = now
+    with _snap_lock:
+        _snap[key] = {"at": now, "body": body.decode("utf-8", "replace")}
+        if len(_snap) > 256:
+            for old_key, _ in sorted(_snap.items(), key=lambda kv: kv[1].get("at", 0))[:64]:
+                _snap.pop(old_key, None)
+        save_snaps()
+
+
+def snap_get(key: str) -> dict | None:
+    with _snap_lock:
+        hit = dict(_snap[key]) if key in _snap else None
+    if not hit:
+        return None
+    if time.time() - float(hit.get("at") or 0) > SNAP_MAX_AGE:
+        return None
+    return hit
+
+
+def mark_stale(body: bytes, at: float) -> bytes:
+    """给兜底数据打上时间戳，页面据此提示「这是最近一次成功取到的数据」。"""
+    try:
+        payload = json.loads(body.decode("utf-8-sig", "replace"))
+    except ValueError:
+        return body
+    if not isinstance(payload, dict):
+        return body
+    when = time.strftime("%m-%d %H:%M", time.localtime(at))
+    payload["stale"] = True
+    payload["snapshot_at"] = when
+    payload["message"] = f"数据服务暂时不可用，当前展示最近一次成功取到的数据（{when}）"
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
 # ---------------------------------------------------------------- 配置
@@ -214,13 +285,23 @@ def fetch(route: str, query: str, cfg: dict) -> tuple[bytes, dict, bool]:
                 return hit[1], dict(hit[2], cached="1"), True
 
     body, meta = upstream_response(route, query, cfg)
-    # 只在成功响应上写缓存，避免把余额不足/限流结果缓存住
-    if ttl > 0 and meta.get("status") in (None, "200"):
-        with _cache_lock:
-            _cache[key] = (now, body, meta)
-            if len(_cache) > 512:
-                for old_key, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[:128]:
-                    _cache.pop(old_key, None)
+
+    if meta.get("status") in (None, "200"):
+        # 只在成功响应上写缓存与快照，避免把余额不足/限流结果当成正常数据
+        snap_put(key, body)
+        if ttl > 0:
+            with _cache_lock:
+                _cache[key] = (now, body, meta)
+                if len(_cache) > 512:
+                    for old_key, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[:128]:
+                        _cache.pop(old_key, None)
+        return body, meta, False
+
+    # 接口失败：用最近一次成功的快照兜底，页面会显示取数时间（对外仍是正常响应）
+    snap = snap_get(key)
+    if snap:
+        return mark_stale(snap["body"].encode("utf-8"), float(snap.get("at") or 0)), \
+            dict(meta, status="200", stale="1", snapshot_at=str(snap.get("at") or 0)), False
     return body, meta, False
 
 
@@ -483,6 +564,8 @@ class Handler(BaseHTTPRequestHandler):
                 "X-Balance": meta.get("balance", ""),
                 "X-Cache": "hit" if cached else "miss",
                 "X-Mock": meta.get("mock", ""),
+                "X-Stale": meta.get("stale", ""),
+                "X-Snapshot-At": meta.get("snapshot_at", ""),
             })
             return
 
@@ -588,6 +671,7 @@ def main() -> None:
 
     cfg = load_config(args)
     Handler.config = cfg
+    load_snaps()
     server = ThreadingHTTPServer((cfg["host"], cfg["port"]), Handler)
 
     mode = "演示数据（未配置密钥）" if cfg["mock"] else f"实时数据 {cfg['base_url']}"
@@ -597,6 +681,8 @@ def main() -> None:
     print("  战绩：" + ("演示数据（--mock）" if cfg["record_mock"] else "内置通道（手机 QQ 扫码，无需密钥）"))
     if cfg["mock"]:
         print("  提示：把密钥写进 config.json 或环境变量 YUNMAKU_API_KEY 即可切换实时数据")
+    elif _snap:
+        print(f"  兜底：已加载 {len(_snap)} 份快照，接口不可用时展示最近一次成功数据")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

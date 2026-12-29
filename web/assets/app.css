@@ -238,6 +238,25 @@ button { font: inherit; color: inherit; }
 
 .content { padding: 18px 20px 40px; width: 100%; max-width: 1240px; }
 
+/* 接口不可用时的兜底提示：只出现在用旧数据顶上的时候 */
+.stale-bar {
+  max-width: 1240px;
+  margin: 14px 20px 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(214, 158, 46, 0.35);
+  background: rgba(214, 158, 46, 0.1);
+  color: #8a6114;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+[data-theme="dark"] .stale-bar {
+  border-color: rgba(230, 180, 80, 0.32);
+  background: rgba(230, 180, 80, 0.12);
+  color: #e0b565;
+}
+
 /* ---------------- 卡片 ---------------- */
 .card {
   background: var(--card);
