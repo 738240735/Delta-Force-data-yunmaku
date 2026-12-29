@@ -125,6 +125,21 @@ function gradeTag(grade) {
   return `<span class="grade g${esc(g)}">${esc(g)}</span>`;
 }
 
+function loadingHtml(text) {
+  return `<div class="loading"><i></i><i></i><i></i><span>${esc(text)}</span></div>`;
+}
+
+function skeletonRows(n) {
+  const rows = Array.from({ length: n || 8 }).map(() => `
+    <div class="sk-row">
+      <span class="skeleton sk-thumb"></span>
+      <span class="skeleton" style="width:24%"></span>
+      <span class="skeleton" style="width:12%"></span>
+      <span class="skeleton" style="width:9%;margin-left:auto"></span>
+    </div>`).join("");
+  return `<div class="sk-table">${rows}</div>`;
+}
+
 function rangeBar(range, current) {
   if (!range || !Number.isFinite(Number(range.min)) || !Number.isFinite(Number(range.max))) return "—";
   const min = Number(range.min);
@@ -251,7 +266,7 @@ async function viewMarket(root) {
     <div class="idx-grid" id="idx-grid" style="margin-top:12px"></div>
     <div class="card" id="drop-card" style="margin-top:12px">
       <div class="card-head"><h2>今日跌幅</h2><span class="sub right">按今日涨跌幅排序</span></div>
-      <div class="empty">加载中…</div>
+      ${skeletonRows(6)}
     </div>`;
 
   const [drop, ammo] = await Promise.all([
@@ -318,36 +333,74 @@ function renderIndices(box, indices) {
 function drawSpark(canvas, values, up) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || 200;
-  const h = canvas.clientHeight || 42;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
+  const h = canvas.clientHeight || 54;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
   const ctx = canvas.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, w, h);
   const pts = values.filter((v) => Number.isFinite(v));
   if (pts.length < 2) return;
+
   const min = Math.min(...pts);
   const max = Math.max(...pts);
   const span = max - min || 1;
-  const pad = 3;
+  const padX = 2;
+  const padY = 6;
+  const xAt = (i) => padX + (i / (pts.length - 1)) * (w - padX * 2);
+  const yAt = (v) => padY + (1 - (v - min) / span) * (h - padY * 2);
+  const coords = pts.map((v, i) => [xAt(i), yAt(v)]);
   const stroke = up ? getVar("--up") : getVar("--down");
+
+  // 首值基准线：一眼看出区间内是涨还是跌
+  ctx.save();
+  ctx.setLineDash([3, 4]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = hexToRgba(stroke, 0.24);
   ctx.beginPath();
-  pts.forEach((v, i) => {
-    const x = pad + (i / (pts.length - 1)) * (w - pad * 2);
-    const y = pad + (1 - (v - min) / span) * (h - pad * 2);
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-  });
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1.6;
-  ctx.lineJoin = "round";
+  ctx.moveTo(padX, coords[0][1]);
+  ctx.lineTo(w - padX, coords[0][1]);
   ctx.stroke();
+  ctx.restore();
+
+  // 平滑折线：相邻点用中点做三次贝塞尔，避免锯齿
+  const line = new Path2D();
+  line.moveTo(coords[0][0], coords[0][1]);
+  for (let i = 1; i < coords.length; i++) {
+    const [px, py] = coords[i - 1];
+    const [cx, cy] = coords[i];
+    const mx = (px + cx) / 2;
+    line.bezierCurveTo(mx, py, mx, cy, cx, cy);
+  }
+
+  // 面积渐变
+  const area = new Path2D(line);
+  area.lineTo(coords[coords.length - 1][0], h);
+  area.lineTo(coords[0][0], h);
+  area.closePath();
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, hexToRgba(stroke, 0.18));
+  grad.addColorStop(0, hexToRgba(stroke, 0.24));
+  grad.addColorStop(0.7, hexToRgba(stroke, 0.05));
   grad.addColorStop(1, hexToRgba(stroke, 0));
-  ctx.lineTo(w - pad, h);
-  ctx.lineTo(pad, h);
-  ctx.closePath();
   ctx.fillStyle = grad;
+  ctx.fill(area);
+
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.stroke(line);
+
+  // 末端标记
+  const [lx, ly] = coords[coords.length - 1];
+  ctx.beginPath();
+  ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
+  ctx.fillStyle = stroke;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(lx, ly, 1.3, 0, Math.PI * 2);
+  ctx.fillStyle = getVar("--card");
   ctx.fill();
 }
 
@@ -381,17 +434,18 @@ async function viewTrade(root) {
         <div class="chips" id="cat-chips">${CATEGORIES.map((c) => `
           <button class="chip${c.value === state.category ? " active" : ""}" data-cat="${c.value}">${esc(c.label)}</button>`).join("")}
         </div>
-        <div style="flex:1"></div>
-        <select class="select" id="sort-select">
-          <option value="">默认排序</option>
-          <option value="current_price:desc">价格从高到低</option>
-          <option value="current_price:asc">价格从低到高</option>
-          <option value="today_change:asc">今日跌幅优先</option>
-          <option value="grid_price:desc">单格价值从高到低</option>
-        </select>
-        <button class="btn" id="refresh-btn">刷新</button>
+        <div class="tb-side">
+          <select class="select" id="sort-select">
+            <option value="">默认排序</option>
+            <option value="current_price:desc">价格从高到低</option>
+            <option value="current_price:asc">价格从低到高</option>
+            <option value="today_change:asc">今日跌幅优先</option>
+            <option value="grid_price:desc">单格价值从高到低</option>
+          </select>
+          <button class="btn" id="refresh-btn">刷新</button>
+        </div>
       </div>
-      <div id="trade-body"><div class="empty">加载中…</div></div>
+      <div id="trade-body">${skeletonRows(8)}</div>
     </div>`;
 
   $$("#cat-chips .chip", root).forEach((btn) => {
@@ -417,7 +471,7 @@ async function viewTrade(root) {
 async function loadTrade(force = false) {
   const body = $("#trade-body");
   if (!body) return;
-  body.innerHTML = `<div class="empty">${force ? "正在同步…" : "加载中…"}</div>`;
+  body.innerHTML = loadingHtml(force ? "正在同步…" : "加载中…");
   try {
     const params = { page: state.page, page_size: state.size };
     if (state.keyword) params.keyword = state.keyword;
@@ -495,10 +549,11 @@ async function viewAmmo(root) {
           ${[["", "全部等级"], ["5", "5 级"], ["4", "4 级"], ["3", "3 级"], ["2", "2 级"], ["1", "1 级"]]
             .map(([v, l]) => `<button class="chip${v === state.ammoGrade ? " active" : ""}" data-grade="${v}">${l}</button>`).join("")}
         </div>
-        <div style="flex:1"></div>
-        <button class="btn" id="refresh-btn">刷新</button>
+        <div class="tb-side">
+          <button class="btn" id="refresh-btn">刷新</button>
+        </div>
       </div>
-      <div id="ammo-body"><div class="empty">加载中…</div></div>
+      <div id="ammo-body">${skeletonRows(6)}</div>
     </div>`;
 
   $$("#grade-chips .chip", root).forEach((btn) => {
@@ -516,7 +571,7 @@ async function viewAmmo(root) {
 async function loadAmmo(force = false) {
   const body = $("#ammo-body");
   if (!body) return;
-  body.innerHTML = `<div class="empty">${force ? "正在同步…" : "加载中…"}</div>`;
+  body.innerHTML = loadingHtml(force ? "正在同步…" : "加载中…");
   try {
     const params = { page: state.page, page_size: state.size };
     if (state.keyword) params.keyword = state.keyword;
@@ -576,16 +631,17 @@ async function viewPreparedness(root) {
         <div class="chips" id="prep-chips">${PREP_CATS.map((c) => `
           <button class="chip${c.value === state.prepCategory ? " active" : ""}" data-cat="${c.value}">${esc(c.label)}</button>`).join("")}
         </div>
-        <div style="flex:1"></div>
-        <select class="select" id="prep-sort">
-          <option value="">默认顺序</option>
-          <option value="diff:desc">本页差额从高到低</option>
-          <option value="diff:asc">本页差额从低到高</option>
-          <option value="price:desc">本页市场价从高到低</option>
-        </select>
-        <button class="btn" id="refresh-btn">刷新</button>
+        <div class="tb-side">
+          <select class="select" id="prep-sort">
+            <option value="">默认顺序</option>
+            <option value="diff:desc">本页差额从高到低</option>
+            <option value="diff:asc">本页差额从低到高</option>
+            <option value="price:desc">本页市场价从高到低</option>
+          </select>
+          <button class="btn" id="refresh-btn">刷新</button>
+        </div>
       </div>
-      <div id="prep-body"><div class="empty">加载中…</div></div>
+      <div id="prep-body">${skeletonRows(8)}</div>
     </div>`;
 
   $$("#prep-chips .chip", root).forEach((btn) => {
@@ -609,7 +665,7 @@ async function viewPreparedness(root) {
 async function loadPreparedness(force = false) {
   const body = $("#prep-body");
   if (!body) return;
-  body.innerHTML = `<div class="empty">${force ? "正在同步…" : "加载中…"}</div>`;
+  body.innerHTML = loadingHtml(force ? "正在同步…" : "加载中…");
   try {
     const params = { page: state.page, page_size: state.size };
     if (state.keyword) params.keyword = state.keyword;
@@ -693,17 +749,18 @@ async function viewCrafting(root) {
         <div class="chips" id="place-chips">${CRAFT_PLACES.map((c) => `
           <button class="chip${c.value === state.craftPlace ? " active" : ""}" data-place="${c.value}">${esc(c.label)}</button>`).join("")}
         </div>
-        <div style="flex:1"></div>
-        <select class="select" id="level-select">
-          ${[["", "全部等级"], ["1", "1 级台"], ["2", "2 级台"], ["3", "3 级台"]]
-            .map(([v, l]) => `<option value="${v}"${v === state.craftLevel ? " selected" : ""}>${l}</option>`).join("")}
-        </select>
-        <select class="select" id="craft-sort">
-          ${CRAFT_SORTS.map((s) => `<option value="${s.value}"${s.value === `${state.craftSort}:${state.craftOrder}` ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
-        </select>
-        <button class="btn" id="refresh-btn">刷新</button>
+        <div class="tb-side">
+          <select class="select" id="level-select">
+            ${[["", "全部等级"], ["1", "1 级台"], ["2", "2 级台"], ["3", "3 级台"]]
+              .map(([v, l]) => `<option value="${v}"${v === state.craftLevel ? " selected" : ""}>${l}</option>`).join("")}
+          </select>
+          <select class="select" id="craft-sort">
+            ${CRAFT_SORTS.map((s) => `<option value="${s.value}"${s.value === `${state.craftSort}:${state.craftOrder}` ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
+          </select>
+          <button class="btn" id="refresh-btn">刷新</button>
+        </div>
       </div>
-      <div id="craft-body"><div class="empty">加载中…</div></div>
+      <div id="craft-body">${skeletonRows(8)}</div>
     </div>`;
 
   $$("#place-chips .chip", root).forEach((btn) => {
@@ -734,7 +791,7 @@ async function viewCrafting(root) {
 async function loadCrafting(force = false) {
   const body = $("#craft-body");
   if (!body) return;
-  body.innerHTML = `<div class="empty">${force ? "正在同步…" : "加载中…"}</div>`;
+  body.innerHTML = loadingHtml(force ? "正在同步…" : "加载中…");
   try {
     const params = { page: state.page, page_size: state.size,
       sort: state.craftSort, order: state.craftOrder, has_missing_price: "false" };
@@ -752,7 +809,7 @@ async function loadCrafting(force = false) {
       <div class="card kpi">
         <div class="label">配方数量</div>
         <div class="value">${fmtInt(data.total)}<small>条</small></div>
-        <div class="foot">${data.recipes_with_missing_price ? `另有 ${fmtInt(data.recipes_with_missing_price)} 条缺价配方未列出` : "价格数据完整"}</div>
+        <div class="foot">${data.recipes_with_missing_price ? `另有 ${fmtInt(data.recipes_with_missing_price)} 条缺价未列出` : "价格数据完整"}</div>
       </div>
       <div class="card kpi">
         <div class="label">可盈利配方</div>
@@ -1333,7 +1390,7 @@ async function route() {
   paintStale();
   $$("#nav .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   const root = $("#view");
-  root.innerHTML = `<div class="empty">加载中…</div>`;
+  root.innerHTML = skeletonRows(6);
   if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
   $("#search-box").style.display =
     view === "trade" || view === "preparedness" || view === "crafting" ? "" : "none";
