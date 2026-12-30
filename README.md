@@ -41,8 +41,8 @@
 ## 快速开始
 
 ```bash
-git clone <this-repo>
-cd triangle-data-platform
+git clone git@github.com:738240735/Delta-Force-data-yunmaku.git
+cd Delta-Force-data-yunmaku
 
 # 方式一：配置文件
 cp config.example.json config.json    # 填入 api_key
@@ -178,7 +178,7 @@ QQ 区是 QQ 扫码登录，微信区是微信扫码登录；二维码都由各�
 ## 目录结构
 
 ```
-triangle-data-platform/
+Delta-Force-data-yunmaku/
 ├── app.py                  # 静态托管 + 接口代理 + 缓存 + 演示模式 + 战绩代理
 ├── admin.py                # 后台：站点信息、公告、接口密钥、改密、会话与登录限速
 ├── wegame.py               # 战绩内置通道：QQ / 微信扫码授权 + 官方数据接口 + 内存会话
